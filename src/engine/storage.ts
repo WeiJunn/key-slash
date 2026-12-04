@@ -1,0 +1,110 @@
+import { KeybrProfile, KeyStat, LETTER_UNLOCK_ORDER, Letter } from './types';
+
+const STORAGE_KEY = 'keyslash_keybr_profile_v1';
+const CURRENT_VERSION = 1;
+
+/** 创建单个字母的初始统计 */
+export function createInitialKeyStat(letter: Letter, targetWpm: number): KeyStat {
+  // 初始延迟设为较保守的 900ms，鼓励用户通过真实击键提升熟练度
+  return {
+    letter,
+    samples: 0,
+    hits: 0,
+    misses: 0,
+    emaLatency: Math.max(600, Math.round(60000 / (targetWpm * 5) * 2.2)),
+    emaAccuracy: 1,
+    proficiency: 0,
+    wpm: 0,
+  };
+}
+
+/** 创建默认用户档案 */
+export function createDefaultProfile(
+  initialUnlockedCount = 6,
+  targetWpm = 35,
+  minSamples = 30
+): KeybrProfile {
+  const stats: Record<string, KeyStat> = {};
+  for (const letter of LETTER_UNLOCK_ORDER) {
+    stats[letter] = createInitialKeyStat(letter, targetWpm);
+  }
+  return {
+    version: CURRENT_VERSION,
+    unlockedCount: Math.max(1, Math.min(LETTER_UNLOCK_ORDER.length, initialUnlockedCount)),
+    targetWpm,
+    minSamples,
+    stats,
+    totalWordsCompleted: 0,
+    totalKeystrokes: 0,
+    updatedAt: Date.now(),
+  };
+}
+
+/** 从 localStorage 加载用户档案 */
+export function loadProfile(
+  initialUnlockedCount = 6,
+  targetWpm = 35,
+  minSamples = 30
+): KeybrProfile {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return createDefaultProfile(initialUnlockedCount, targetWpm, minSamples);
+    }
+    const parsed = JSON.parse(raw) as Partial<KeybrProfile>;
+    if (!parsed || typeof parsed !== 'object') {
+      return createDefaultProfile(initialUnlockedCount, targetWpm, minSamples);
+    }
+
+    const base = createDefaultProfile(
+      parsed.unlockedCount ?? initialUnlockedCount,
+      parsed.targetWpm ?? targetWpm,
+      parsed.minSamples ?? minSamples
+    );
+
+    if (parsed.stats && typeof parsed.stats === 'object') {
+      for (const letter of LETTER_UNLOCK_ORDER) {
+        const saved = parsed.stats[letter];
+        if (saved && typeof saved === 'object') {
+          base.stats[letter] = {
+            letter,
+            samples: Number(saved.samples) || 0,
+            hits: Number(saved.hits) || 0,
+            misses: Number(saved.misses) || 0,
+            emaLatency: Number(saved.emaLatency) || base.stats[letter].emaLatency,
+            emaAccuracy:
+              typeof saved.emaAccuracy === 'number' ? saved.emaAccuracy : 1,
+            proficiency: Number(saved.proficiency) || 0,
+            wpm: Number(saved.wpm) || 0,
+          };
+        }
+      }
+    }
+
+    base.totalWordsCompleted = Number(parsed.totalWordsCompleted) || 0;
+    base.totalKeystrokes = Number(parsed.totalKeystrokes) || 0;
+    base.updatedAt = Number(parsed.updatedAt) || Date.now();
+    return base;
+  } catch {
+    return createDefaultProfile(initialUnlockedCount, targetWpm, minSamples);
+  }
+}
+
+/** 将用户档案保存到 localStorage */
+export function saveProfile(profile: KeybrProfile): void {
+  try {
+    profile.updatedAt = Date.now();
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // 忽略隐私模式或配额超限错误
+  }
+}
+
+/** 清空本地存储档案 */
+export function clearProfile(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // 忽略错误
+  }
+}

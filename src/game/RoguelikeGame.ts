@@ -1,0 +1,4380 @@
+import { audioManager } from '../audio/AudioManager';
+import { chiptuneBgm } from '../audio/ChiptuneBgm';
+import { KeybrEngine } from '../engine/KeybrEngine';
+import { LETTER_UNLOCK_ORDER, Letter } from '../engine/types';
+import { DungeonBackground } from './DungeonBackground';
+import {
+  ENEMY_ARCHETYPES,
+  getHeroById,
+  HeroDefinition,
+  rollEnemyArchetype,
+} from './heroes';
+import { JuiceManager } from './JuiceManager';
+import { ObjectPool } from './ObjectPool';
+import {
+  getAvailableFusions,
+  SKILL_POOL,
+} from './skills';
+import { SpriteAnimator, SpriteSheetConfig } from './SpriteAnimator';
+import {
+  ArenaProp,
+  AttackStyle,
+  Bullet,
+  Corpse,
+  CrossSlashFx,
+  Enemy,
+  EnemyKind,
+  FireZone,
+  FusionId,
+  GameOverReport,
+  GravityWell,
+  HeroId,
+  HudSnapshot,
+  IceSpikeFx,
+  LaserBeamFx,
+  PropKind,
+  RunKeyDiagnosis,
+  SkillId,
+  WeaponDefinition,
+  WeaponStage,
+  XpOrb,
+} from './types';
+import {
+  createEvolvedWeapon,
+  getStarterWeaponForHero,
+} from './weapons';
+
+export interface RoguelikeCallbacks {
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onGameOver: (report: GameOverReport) => void;
+}
+
+const RUN_DURATION_SEC = 240;
+const FINAL_BOSS_SEC = 180;
+
+interface RunLetterBucket {
+  hits: number;
+  misses: number;
+  latencySum: number;
+  latencyCount: number;
+}
+
+interface EnemyDashProfile {
+  interval: number;
+  duration: number;
+  speedMult: number;
+}
+
+interface EnemyVisualProfile {
+  /** 可见像素宽度 / 绘制尺寸 */
+  width: number;
+  /** 可见像素高度 / 绘制尺寸 */
+  height: number;
+  /** 可见像素中心相对帧中心的横向偏移 / 绘制尺寸 */
+  centerX: number;
+  /** 可见像素中心相对帧中心的纵向偏移 / 绘制尺寸 */
+  centerY: number;
+}
+
+interface EnemyVisualBounds {
+  cx: number;
+  cy: number;
+  halfW: number;
+  halfH: number;
+}
+
+const ENEMY_DASH_PROFILES: Partial<Record<EnemyKind, EnemyDashProfile>> = {
+  light_bandit: { interval: 2.8, duration: 0.42, speedMult: 2.05 },
+  slime: { interval: 2.45, duration: 0.32, speedMult: 1.55 },
+  rat: { interval: 1.75, duration: 0.22, speedMult: 2.35 },
+  mimic: { interval: 4.6, duration: 0.56, speedMult: 1.8 },
+};
+
+const ENEMY_ACCENT_COLORS: Record<EnemyKind, string> = {
+  goblin: '#4ade80',
+  skeleton: '#cbd5e1',
+  flying_eye: '#c084fc',
+  mushroom: '#a3e635',
+  light_bandit: '#fbbf24',
+  heavy_bandit: '#fb7185',
+  slime: '#86efac',
+  bat: '#a78bfa',
+  rat: '#f59e0b',
+  mimic: '#fde047',
+  elite: '#f43f5e',
+};
+
+const NORMAL_ENEMY_DRAW_SIZES: Record<Exclude<EnemyKind, 'elite'>, number> = {
+  goblin: 112,
+  skeleton: 112,
+  flying_eye: 112,
+  mushroom: 112,
+  light_bandit: 64,
+  heavy_bandit: 64,
+  slime: 300,
+  bat: 112,
+  rat: 92,
+  mimic: 280,
+};
+
+/** 从实际序列帧的 alpha 包围盒测得，只用于视觉标记，不参与碰撞判定 */
+const ENEMY_VISUAL_PROFILES: Record<EnemyKind, EnemyVisualProfile> = {
+  goblin: { width: 0.2533, height: 0.2533, centerX: 0, centerY: 0.0467 },
+  skeleton: { width: 0.3, height: 0.34, centerX: 0.05, centerY: 0.0033 },
+  flying_eye: { width: 0.28, height: 0.22, centerX: 0.0133, centerY: 0.01 },
+  mushroom: { width: 0.1733, height: 0.26, centerX: 0, centerY: 0.0433 },
+  light_bandit: {
+    width: 0.7292,
+    height: 0.75,
+    centerX: -0.0104,
+    centerY: 0.1042,
+  },
+  heavy_bandit: {
+    width: 0.7083,
+    height: 0.7708,
+    centerX: -0.0208,
+    centerY: 0.0938,
+  },
+  slime: { width: 0.25, height: 0.1218, centerX: -0.0288, centerY: -0.0032 },
+  bat: { width: 0.7701, height: 0.6322, centerX: 0.046, centerY: 0 },
+  rat: { width: 0.8429, height: 0.2857, centerX: -0.0357, centerY: 0 },
+  mimic: { width: 0.3219, height: 0.2329, centerX: 0.0377, centerY: -0.0479 },
+  elite: { width: 0.22, height: 0.25, centerX: 0.03, centerY: 0.02 },
+};
+
+const DEFAULT_FACING_LEFT = new Set<EnemyKind>([
+  'elite',
+  'light_bandit',
+  'heavy_bandit',
+]);
+
+const ENEMY_TAG_CHAR_WIDTH = 9.6;
+const ENEMY_TAG_PAD_X = 9;
+const ENEMY_TAG_WORD_H = 24;
+const ENEMY_TAG_BAR_GAP = 2;
+const ENEMY_TAG_BAR_H = 5;
+const ENEMY_TAG_HEIGHT =
+  ENEMY_TAG_WORD_H + ENEMY_TAG_BAR_GAP + ENEMY_TAG_BAR_H;
+const ENEMY_TAG_OFFSET_Y = 40;
+
+/**
+ * 原生 HTML5 Canvas 2D 一次性打字街机引擎
+ * 词库、精英怪与敌人速度完全由 KeybrEngine 的盲打数据驱动。
+ */
+export class RoguelikeGame {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly engine: KeybrEngine;
+  private readonly callbacks: RoguelikeCallbacks;
+
+  private readonly juice = new JuiceManager();
+  private readonly dungeonBg = new DungeonBackground();
+  private readonly bulletPool: ObjectPool<Bullet>;
+
+  /** 序列帧播放器（默认内置加载 CC0 暗黑像素风 Martial Hero & Monsters Creatures Fantasy） */
+  public readonly playerSprite = new SpriteAnimator({
+    src: '/sprites/hero_idle.png',
+    frameWidth: 200,
+    frameHeight: 200,
+    frameCount: 8,
+    fps: 10,
+    loop: true,
+  });
+  public readonly playerAttackSprite = new SpriteAnimator({
+    src: '/sprites/hero_attack.png',
+    frameWidth: 200,
+    frameHeight: 200,
+    frameCount: 6,
+    fps: 24,
+    loop: false,
+  });
+  public readonly playerAttack2Sprite = new SpriteAnimator({
+    src: '/sprites/hero_attack2.png',
+    frameWidth: 200,
+    frameHeight: 200,
+    frameCount: 6,
+    fps: 24,
+    loop: false,
+  });
+  public readonly playerHitSprite = new SpriteAnimator({
+    src: '/sprites/hero_hit.png',
+    frameWidth: 200,
+    frameHeight: 200,
+    frameCount: 4,
+    fps: 16,
+    loop: false,
+  });
+  public readonly playerDeathSprite = new SpriteAnimator({
+    src: '/sprites/hero_death.png',
+    frameWidth: 200,
+    frameHeight: 200,
+    frameCount: 6,
+    fps: 10,
+    loop: false,
+  });
+
+  public readonly goblinSprite = new SpriteAnimator({
+    src: '/sprites/goblin_run.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 8,
+    fps: 12,
+    loop: true,
+  });
+  public readonly goblinHitSprite = new SpriteAnimator({
+    src: '/sprites/goblin_hit.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 4,
+    fps: 18,
+    loop: false,
+  });
+  public readonly goblinDeathSprite = new SpriteAnimator({
+    src: '/sprites/goblin_death.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 4,
+    fps: 11,
+    loop: false,
+  });
+
+  public readonly skeletonSprite = new SpriteAnimator({
+    src: '/sprites/skeleton_walk.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 4,
+    fps: 9,
+    loop: true,
+  });
+  public readonly skeletonHitSprite = new SpriteAnimator({
+    src: '/sprites/skeleton_hit.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 4,
+    fps: 18,
+    loop: false,
+  });
+  public readonly skeletonDeathSprite = new SpriteAnimator({
+    src: '/sprites/skeleton_death.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 4,
+    fps: 11,
+    loop: false,
+  });
+
+  public readonly flyingEyeSprite = new SpriteAnimator({
+    src: '/sprites/flying_eye.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 8,
+    fps: 12,
+    loop: true,
+  });
+  public readonly flyingEyeHitSprite = new SpriteAnimator({
+    src: '/sprites/flying_eye_hit.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 4,
+    fps: 18,
+    loop: false,
+  });
+  public readonly flyingEyeDeathSprite = new SpriteAnimator({
+    src: '/sprites/flying_eye_death.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 4,
+    fps: 11,
+    loop: false,
+  });
+
+  public readonly eliteSprite = new SpriteAnimator({
+    src: '/sprites/elite_run.png',
+    frameWidth: 200,
+    frameHeight: 200,
+    frameCount: 8,
+    fps: 12,
+    loop: true,
+  });
+  public readonly eliteHitSprite = new SpriteAnimator({
+    src: '/sprites/elite_hit.png',
+    frameWidth: 200,
+    frameHeight: 200,
+    frameCount: 3,
+    fps: 18,
+    loop: false,
+  });
+  public readonly eliteDeathSprite = new SpriteAnimator({
+    src: '/sprites/elite_death.png',
+    frameWidth: 200,
+    frameHeight: 200,
+    frameCount: 7,
+    fps: 12,
+    loop: false,
+  });
+
+  // 新增 3 种差异化普通怪序列帧：毒菇怪、轻甲盗贼、重甲强盗
+  public readonly mushroomSprite = new SpriteAnimator({
+    src: '/sprites/mushroom_run.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 8,
+    fps: 11,
+    loop: true,
+  });
+  public readonly mushroomHitSprite = new SpriteAnimator({
+    src: '/sprites/mushroom_hit.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 4,
+    fps: 18,
+    loop: false,
+  });
+  public readonly mushroomDeathSprite = new SpriteAnimator({
+    src: '/sprites/mushroom_death.png',
+    frameWidth: 150,
+    frameHeight: 150,
+    frameCount: 4,
+    fps: 11,
+    loop: false,
+  });
+
+  public readonly lightBanditSprite = new SpriteAnimator({
+    src: '/sprites/light_bandit_sheet.png',
+    frameWidth: 48,
+    frameHeight: 48,
+    frameCount: 8,
+    row: 1,
+    startCol: 0,
+    fps: 12,
+    loop: true,
+  });
+  public readonly lightBanditHitSprite = new SpriteAnimator({
+    src: '/sprites/light_bandit_sheet.png',
+    frameWidth: 48,
+    frameHeight: 48,
+    frameCount: 2,
+    row: 4,
+    startCol: 0,
+    fps: 16,
+    loop: false,
+  });
+  public readonly lightBanditDeathSprite = new SpriteAnimator({
+    src: '/sprites/light_bandit_sheet.png',
+    frameWidth: 48,
+    frameHeight: 48,
+    frameCount: 3,
+    row: 4,
+    startCol: 1,
+    fps: 10,
+    loop: false,
+  });
+
+  public readonly heavyBanditSprite = new SpriteAnimator({
+    src: '/sprites/heavy_bandit_sheet.png',
+    frameWidth: 48,
+    frameHeight: 48,
+    frameCount: 8,
+    row: 1,
+    startCol: 0,
+    fps: 10,
+    loop: true,
+  });
+  public readonly heavyBanditHitSprite = new SpriteAnimator({
+    src: '/sprites/heavy_bandit_sheet.png',
+    frameWidth: 48,
+    frameHeight: 48,
+    frameCount: 2,
+    row: 4,
+    startCol: 0,
+    fps: 16,
+    loop: false,
+  });
+  public readonly heavyBanditDeathSprite = new SpriteAnimator({
+    src: '/sprites/heavy_bandit_sheet.png',
+    frameWidth: 48,
+    frameHeight: 48,
+    frameCount: 3,
+    row: 4,
+    startCol: 1,
+    fps: 10,
+    loop: false,
+  });
+
+  // 新增 4 种 CC0 怪物：史莱姆、蝙蝠、鼠群、噬人宝箱
+  public readonly slimeSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/slime/walk.png',
+    frameWidth: 156,
+    frameHeight: 156,
+    frameCount: 6,
+    fps: 9,
+    loop: true,
+  });
+  public readonly slimeHitSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/slime/hurt.png',
+    frameWidth: 156,
+    frameHeight: 156,
+    frameCount: 3,
+    fps: 18,
+    loop: false,
+  });
+  public readonly slimeDeathSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/slime/death.png',
+    frameWidth: 156,
+    frameHeight: 156,
+    frameCount: 11,
+    fps: 12,
+    loop: false,
+  });
+
+  public readonly batSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/bat/fly.png',
+    frameWidth: 87,
+    frameHeight: 87,
+    frameCount: 11,
+    fps: 14,
+    loop: true,
+  });
+  public readonly batHitSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/bat/hurt.png',
+    frameWidth: 87,
+    frameHeight: 87,
+    frameCount: 3,
+    fps: 18,
+    loop: false,
+  });
+  public readonly batDeathSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/bat/death.png',
+    frameWidth: 87,
+    frameHeight: 87,
+    frameCount: 4,
+    fps: 12,
+    loop: false,
+  });
+
+  public readonly ratSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/rat/run.png',
+    frameWidth: 70,
+    frameHeight: 70,
+    frameCount: 8,
+    fps: 16,
+    loop: true,
+  });
+  public readonly ratHitSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/rat/hurt.png',
+    frameWidth: 70,
+    frameHeight: 70,
+    frameCount: 3,
+    fps: 18,
+    loop: false,
+  });
+  public readonly ratDeathSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/rat/death.png',
+    frameWidth: 70,
+    frameHeight: 70,
+    frameCount: 6,
+    fps: 12,
+    loop: false,
+  });
+
+  public readonly mimicSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/mimic/walk.png',
+    frameWidth: 146,
+    frameHeight: 146,
+    frameCount: 6,
+    fps: 8,
+    loop: true,
+  });
+  public readonly mimicHitSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/mimic/hurt.png',
+    frameWidth: 146,
+    frameHeight: 146,
+    frameCount: 3,
+    fps: 18,
+    loop: false,
+  });
+  public readonly mimicDeathSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/monsters-creatures-fantasy-2/mimic/death.png',
+    frameWidth: 146,
+    frameHeight: 146,
+    frameCount: 6,
+    fps: 11,
+    loop: false,
+  });
+
+  // 真实 CC0 / 开源像素弹道、特效与旋转金币贴图
+  private readonly fxFireballImg = new Image();
+  private readonly fxMagicOrbImg = new Image();
+  private readonly fxSlashImg = new Image();
+  private readonly fxLightningImg = new Image();
+  private readonly fxFireImg = new Image();
+  private readonly fxIceBlockImg = new Image();
+  private readonly fxRingImg = new Image();
+  private readonly wpnKunaiImg = new Image();
+  private readonly wpnBibleImg = new Image();
+  private readonly xpCoinImgs: HTMLImageElement[] = [];
+  private readonly propBarrelImg = new Image();
+  private readonly propTotemImg = new Image();
+  private readonly propChestImg = new Image();
+
+  private currentHero: HeroDefinition = getHeroById('samurai');
+  private playerAttackTimer = 0;
+  private playerAttackVariant: 1 | 2 = 1;
+  private playerHitAnimTimer = 0;
+  private playerFacingLeft = false;
+
+  private rafId: number | null = null;
+  private lastFrameMs = 0;
+  private width = 960;
+  private height = 600;
+  private dpr = 1;
+
+  // 游戏核心状态
+  private running = false;
+  private paused = false;
+  private gameOver = false;
+  private elapsedSec = 0;
+
+  // 玩家状态（居中）
+  private playerHp = 5;
+  private playerMaxHp = 5;
+  private playerInvulnTimer = 0;
+  private playerScaleX = 1;
+  private playerScaleY = 1;
+  private playerAimAngle = 0;
+  private playerRecoil = 0;
+
+  // 单局进度、波次、自动技能与心流进化
+  private level = 1;
+  private wave = 1;
+  private nextWaveSec = 30;
+  private nextHordeSec = 60;
+  private hordeCycle = 0;
+  private xp = 0;
+  private xpToNext = 130;
+  private flow = 0;
+  private flowTarget = 100;
+  private weaponStage: WeaponStage = 0;
+  private finalBossSpawned = false;
+  private autoSkillCursor = 0;
+  private skillLevels = new Map<SkillId, number>();
+  private activeFusions = new Set<FusionId>();
+
+  // 唯一手持主武器（取消副手与 6 武器齐射，专注单把传奇控场神器）
+  private weapons: WeaponDefinition[] = [getStarterWeaponForHero('samurai')];
+  private activeWeaponIndex = 0;
+
+  // 战斗实体
+  private nextEnemyId = 1;
+  private enemies: Enemy[] = [];
+  private corpses: Corpse[] = [];
+  private fireZones: FireZone[] = [];
+  private gravityWells: GravityWell[] = [];
+  private crossSlashes: CrossSlashFx[] = [];
+  private laserBeams: LaserBeamFx[] = [];
+  private iceSpikes: IceSpikeFx[] = [];
+  private props: ArenaProp[] = [];
+  private nextPropId = 1;
+  private lockedEnemyId: number | null = null;
+  private lockedPropId: number | null = null;
+  private xpOrbs: XpOrb[] = [];
+  private holyOrbitAngle = 0;
+  private holyOrbitHitCooldown = new Map<number, number>();
+
+  // 刷怪器、互动机关与技能计时
+  private spawnTimer = 0.6;
+  private eliteSpawnTimer = 11;
+  private propSpawnTimer = 11;
+  private propNextIsBarrel = true;
+  private mimicSpawnTimer = 18;
+  private jamTimer = 0;
+  private empCooldown = 0;
+
+  // 本局盲打统计与战后诊断
+  private kills = 0;
+  /** 手动敲词击杀数（用于触发万剑归宗/炎核/狂战，防止技能清屏无限滚雪球） */
+  private manualKills = 0;
+  /** 连续无失误/无受伤击杀数（驱动右上角连杀勋章与阶位短音） */
+  private killStreak = 0;
+  private eliteKills = 0;
+  private combo = 0;
+  private maxCombo = 0;
+  private runHits = 0;
+  private runMisses = 0;
+  private runLetterStats = new Map<Letter, RunLetterBucket>();
+
+  private lastHudEmitMs = 0;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    engine: KeybrEngine,
+    callbacks: RoguelikeCallbacks
+  ) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('无法初始化 Canvas 2D 上下文');
+    }
+    this.ctx = ctx;
+    this.engine = engine;
+    this.callbacks = callbacks;
+
+    this.bulletPool = new ObjectPool<Bullet>(
+      () => ({
+        active: false,
+        startX: 0,
+        startY: 0,
+        x: 0,
+        y: 0,
+        targetX: 0,
+        targetY: 0,
+        vx: 0,
+        vy: 0,
+        color: '#38bdf8',
+        life: 0,
+        maxLife: 0.14,
+        style: 'blade_wave',
+        spin: 0,
+      }),
+      64
+    );
+
+    this.fxFireballImg.src = '/sprites/fx_fireball.png';
+    this.fxMagicOrbImg.src = '/sprites/fx_magic_orb.png';
+    this.fxSlashImg.src = '/sprites/fx_whip_slash.png';
+    this.fxLightningImg.src = '/sprites/fx_lightning.png';
+    this.fxFireImg.src = '/sprites/fx_fire.png';
+    this.fxIceBlockImg.src = '/sprites/fx_ice_block.png';
+    this.fxRingImg.src = '/sprites/fx_ring.png';
+    this.wpnKunaiImg.src = '/sprites/wpn_kunai.png';
+    this.wpnBibleImg.src = '/sprites/wpn_bible.png';
+    for (let i = 0; i < 4; i++) {
+      const coin = new Image();
+      coin.src = `/sprites/xp_coin_${i}.png`;
+      this.xpCoinImgs.push(coin);
+    }
+    this.propBarrelImg.src = '/sprites/prop_barrel.png';
+    this.propTotemImg.src = '/sprites/fx_ice_block.png';
+    this.propChestImg.src = '/sprites/prop_chest.png';
+
+    this.resize();
+  }
+
+  /** 挂载自定义等宽等高网格 PNG 序列帧素材 */
+  public setSpriteSheets(sheets: {
+    player?: SpriteSheetConfig;
+    playerAttack?: SpriteSheetConfig;
+    goblin?: SpriteSheetConfig;
+    skeleton?: SpriteSheetConfig;
+    flyingEye?: SpriteSheetConfig;
+    elite?: SpriteSheetConfig;
+  }): void {
+    if (sheets.player) this.playerSprite.loadSheet(sheets.player);
+    if (sheets.playerAttack) this.playerAttackSprite.loadSheet(sheets.playerAttack);
+    if (sheets.goblin) this.goblinSprite.loadSheet(sheets.goblin);
+    if (sheets.skeleton) this.skeletonSprite.loadSheet(sheets.skeleton);
+    if (sheets.flyingEye) this.flyingEyeSprite.loadSheet(sheets.flyingEye);
+    if (sheets.elite) this.eliteSprite.loadSheet(sheets.elite);
+  }
+
+  private getEnemyAnimator(kind: EnemyKind, isTakingHit: boolean): SpriteAnimator {
+    switch (kind) {
+      case 'elite':
+        return isTakingHit ? this.eliteHitSprite : this.eliteSprite;
+      case 'goblin':
+        return isTakingHit ? this.goblinHitSprite : this.goblinSprite;
+      case 'skeleton':
+        return isTakingHit ? this.skeletonHitSprite : this.skeletonSprite;
+      case 'flying_eye':
+        return isTakingHit ? this.flyingEyeHitSprite : this.flyingEyeSprite;
+      case 'mushroom':
+        return isTakingHit ? this.mushroomHitSprite : this.mushroomSprite;
+      case 'light_bandit':
+        return isTakingHit ? this.lightBanditHitSprite : this.lightBanditSprite;
+      case 'heavy_bandit':
+        return isTakingHit ? this.heavyBanditHitSprite : this.heavyBanditSprite;
+      case 'slime':
+        return isTakingHit ? this.slimeHitSprite : this.slimeSprite;
+      case 'bat':
+        return isTakingHit ? this.batHitSprite : this.batSprite;
+      case 'rat':
+        return isTakingHit ? this.ratHitSprite : this.ratSprite;
+      case 'mimic':
+        return isTakingHit ? this.mimicHitSprite : this.mimicSprite;
+    }
+  }
+
+  private getEnemyDeathAnimator(kind: EnemyKind): SpriteAnimator {
+    switch (kind) {
+      case 'elite':
+        return this.eliteDeathSprite;
+      case 'goblin':
+        return this.goblinDeathSprite;
+      case 'skeleton':
+        return this.skeletonDeathSprite;
+      case 'flying_eye':
+        return this.flyingEyeDeathSprite;
+      case 'mushroom':
+        return this.mushroomDeathSprite;
+      case 'light_bandit':
+        return this.lightBanditDeathSprite;
+      case 'heavy_bandit':
+        return this.heavyBanditDeathSprite;
+      case 'slime':
+        return this.slimeDeathSprite;
+      case 'bat':
+        return this.batDeathSprite;
+      case 'rat':
+        return this.ratDeathSprite;
+      case 'mimic':
+        return this.mimicDeathSprite;
+    }
+  }
+
+  private getEnemyDrawSize(
+    kind: EnemyKind,
+    isElite: boolean,
+    isBoss: boolean
+  ): number {
+    if (isBoss) return 210;
+    if (isElite || kind === 'elite') return 156;
+    return NORMAL_ENEMY_DRAW_SIZES[kind];
+  }
+
+  private getEnemySpriteOffsetY(e: Enemy): number {
+    return e.isElite ? -4 : e.kind === 'slime' ? 2 : -2;
+  }
+
+  /** 当前精灵帧的实际可见范围，供锁定框、护盾、光环等视觉标记使用 */
+  private getEnemyVisualBounds(e: Enemy): EnemyVisualBounds {
+    const drawSize = this.getEnemyDrawSize(e.kind, e.isElite, !!e.isBoss);
+    const profile = ENEMY_VISUAL_PROFILES[e.kind];
+    return {
+      cx: profile.centerX * drawSize,
+      cy: profile.centerY * drawSize + this.getEnemySpriteOffsetY(e),
+      halfW: (profile.width * drawSize) / 2,
+      halfH: (profile.height * drawSize) / 2,
+    };
+  }
+
+  private getEnemyDeathDuration(kind: EnemyKind, isElite: boolean): number {
+    if (isElite || kind === 'elite') return 0.56;
+    if (kind === 'slime') return 0.82;
+    if (kind === 'mimic') return 0.64;
+    if (kind === 'rat') return 0.42;
+    if (kind === 'bat') return 0.34;
+    return 0.36;
+  }
+
+  /** DPR 适配画布尺寸，确保像素风和单词文字高清锐利 */
+  public resize(): void {
+    const rect = this.canvas.getBoundingClientRect();
+    this.width = Math.max(320, Math.floor(rect.width || 960));
+    this.height = Math.max(240, Math.floor(rect.height || 580));
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    this.canvas.width = Math.floor(this.width * this.dpr);
+    this.canvas.height = Math.floor(this.height * this.dpr);
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.ctx.imageSmoothingEnabled = false;
+  }
+
+  /** 开始/重开一局实战（可指定出战主角） */
+  public start(heroId?: HeroId): void {
+    this.stop();
+
+    if (heroId) {
+      this.currentHero = getHeroById(heroId);
+    }
+    const hero = this.currentHero;
+    this.playerSprite.loadSheet(hero.sheets.idle);
+    this.playerAttackSprite.loadSheet(hero.sheets.attack1);
+    this.playerAttack2Sprite.loadSheet(hero.sheets.attack2);
+    this.playerHitSprite.loadSheet(hero.sheets.hit);
+    this.playerDeathSprite.loadSheet(hero.sheets.death);
+
+    this.running = true;
+    this.paused = false;
+    this.gameOver = false;
+    this.elapsedSec = 0;
+
+    this.playerMaxHp = hero.maxHp;
+    this.playerHp = this.playerMaxHp;
+    this.playerInvulnTimer = 0;
+    this.playerScaleX = 1;
+    this.playerScaleY = 1;
+    this.playerAimAngle = 0;
+    this.playerRecoil = 0;
+
+    this.level = 1;
+    this.wave = 1;
+    this.nextWaveSec = 30;
+    this.nextHordeSec = 60;
+    this.hordeCycle = 0;
+    this.xp = 0;
+    this.xpToNext = 130;
+    this.flow = 0;
+    this.flowTarget = 100;
+    this.weaponStage = 0;
+    this.finalBossSpawned = false;
+    this.autoSkillCursor = 0;
+    this.skillLevels.clear();
+    this.activeFusions.clear();
+    this.weapons = [getStarterWeaponForHero(hero.id)];
+    this.activeWeaponIndex = 0;
+
+    this.enemies = [];
+    this.corpses = [];
+    this.fireZones = [];
+    this.gravityWells = [];
+    this.crossSlashes = [];
+    this.laserBeams = [];
+    this.iceSpikes = [];
+    this.props = [];
+    this.lockedEnemyId = null;
+    this.lockedPropId = null;
+    this.xpOrbs = [];
+    this.holyOrbitAngle = 0;
+    this.holyOrbitHitCooldown.clear();
+    this.playerAttackTimer = 0;
+    this.playerHitAnimTimer = 0;
+    this.playerDeathSprite.reset();
+    this.bulletPool.clear();
+    this.juice.clear();
+    this.dungeonBg.reset();
+
+    this.spawnTimer = 0.4;
+    this.eliteSpawnTimer = 10;
+    this.propSpawnTimer = 11;
+    this.propNextIsBarrel = true;
+    this.mimicSpawnTimer = 18;
+    this.jamTimer = 0;
+    this.empCooldown = 0;
+
+    this.kills = 0;
+    this.manualKills = 0;
+    this.killStreak = 0;
+    this.eliteKills = 0;
+    this.combo = 0;
+    this.maxCombo = 0;
+    this.runHits = 0;
+    this.runMisses = 0;
+    this.runLetterStats.clear();
+
+    this.engine.resetKeystrokeTimer();
+
+    // 开局立即刷出 3 只初始怪物，无需干等
+    for (let i = 0; i < 3; i++) {
+      this.spawnEnemy(false);
+    }
+
+    this.emitHud(true);
+    chiptuneBgm.setCombatState(0, false);
+    chiptuneBgm.start();
+    this.lastFrameMs = performance.now();
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  /** 停止主循环并释放 RAF 与 BGM */
+  public stop(): void {
+    this.running = false;
+    chiptuneBgm.stop();
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  /** 暂停或恢复战斗 */
+  public togglePause(): void {
+    if (this.gameOver) return;
+    this.paused = !this.paused;
+    if (this.paused) {
+      chiptuneBgm.stop();
+    } else {
+      chiptuneBgm.start();
+    }
+    this.engine.resetKeystrokeTimer();
+    this.emitHud(true);
+  }
+
+  /** 对敌人施加击退（精英破盾前霸体免疫；随波次增强抗击退，防止被无限推墙过不来） */
+  private applyKnockback(
+    enemy: Enemy,
+    dirX: number,
+    dirY: number,
+    force: number,
+    fromPlayerBlade = false
+  ): void {
+    if (enemy.isElite && enemy.shieldActive) {
+      return;
+    }
+    const heroBonus =
+      fromPlayerBlade && this.currentHero.id === 'samurai' ? 1.2 : 1;
+    const waveLv = this.skillLevels.get('blade_wave') ?? 0;
+    const waveBonus = 1 + waveLv * 0.1;
+    // 波次越高怪物韧性越强，且全局击退系数收敛至 0.62，保证怪群能顶着控场推进！
+    const waveTenacity = 1 / (1 + (this.wave - 1) * 0.12);
+    const scaled = force * 0.62 * enemy.knockResist * heroBonus * waveBonus * waveTenacity;
+    // 钳制单次叠加击退上限，避免击飞出边界
+    enemy.knockX = Math.max(-230, Math.min(230, enemy.knockX + dirX * scaled));
+    enemy.knockY = Math.max(-230, Math.min(230, enemy.knockY + dirY * scaled));
+  }
+
+  /** 对敌人施加冰冻（精英破盾前霸体免疫；解冻后自带 1.8s 冰冻免疫期，杜绝无限永冻！） */
+  private applyFreeze(enemy: Enemy, duration: number): void {
+    if (enemy.isElite && enemy.shieldActive) {
+      return;
+    }
+    if ((enemy.freezeImmuneTimer ?? 0) > 0) {
+      return;
+    }
+    const mult = enemy.isElite ? 0.38 : enemy.flying ? 1.2 : 0.78;
+    const finalDur = Math.min(1.6, duration * mult);
+    if (finalDur > enemy.freezeTimer) {
+      enemy.freezeTimer = finalDur;
+    }
+    if (enemy.dashActiveTimer > 0) {
+      enemy.dashActiveTimer = 0;
+    }
+  }
+
+  /** 获取当前唯一手持主武器 */
+  private getCurrentWeapon(): WeaponDefinition {
+    return this.weapons[0];
+  }
+
+  /** 增加心流；满槽自动进化，不打断输入 */
+  private awardFlow(amount: number): void {
+    if (amount <= 0 || this.weaponStage >= 3) return;
+    this.flow += amount;
+    while (this.flow >= this.flowTarget && this.weaponStage < 3) {
+      this.flow -= this.flowTarget;
+      this.advanceWeaponStage();
+    }
+  }
+
+  private loseFlow(amount: number): void {
+    this.flow = Math.max(0, this.flow - amount);
+  }
+
+  /** 自动进化武器，给一次强反馈，但暂停世界时间 */
+  private advanceWeaponStage(): void {
+    if (this.weaponStage >= 3) return;
+    this.weaponStage = (this.weaponStage + 1) as WeaponStage;
+    this.flow = 0;
+    this.flowTarget = 100 + this.weaponStage * 20;
+
+    if (this.weaponStage === 3) {
+      this.weapons = [createEvolvedWeapon(this.getCurrentWeapon())];
+    }
+
+    const stageNames = ['', '回声斩', '控场展开', '终局形态'];
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    audioManager.playSynergyUnlock();
+    this.juice.addDirectionalShake(0, 1, this.weaponStage === 3 ? 12 : 7);
+    this.juice.spawnShockwave(
+      cx,
+      cy,
+      this.weaponStage === 3 ? 360 : 240,
+      this.weaponStage === 3 ? '#facc15' : '#38bdf8'
+    );
+    this.juice.spawnFloatingText(
+      cx,
+      cy - 58,
+      `⚔️ 武器进化 ${this.weaponStage} · ${stageNames[this.weaponStage]}`,
+      this.weaponStage === 3 ? '#fde047' : '#7dd3fc',
+      1.35
+    );
+    this.dungeonBg.triggerKillRipple(true);
+    this.emitHud(true);
+  }
+
+  /** 升级时自动选一个奖励，保持战斗连续 */
+  private applyAutoLevelReward(): void {
+    const fusion = getAvailableFusions(this.skillLevels, this.activeFusions)[0];
+    if (fusion) {
+      this.activeFusions.add(fusion.id);
+      audioManager.playSynergyUnlock();
+      this.juice.spawnShockwave(
+        this.width / 2,
+        this.height / 2,
+        300,
+        '#facc15'
+      );
+      this.emitHud(true);
+      return;
+    }
+
+    for (let step = 0; step < SKILL_POOL.length; step++) {
+      const idx = (this.autoSkillCursor + step) % SKILL_POOL.length;
+      const skill = SKILL_POOL[idx];
+      const currentLevel = this.skillLevels.get(skill.id) ?? 0;
+      if (currentLevel >= skill.maxLevel) continue;
+      const nextLevel = currentLevel + 1;
+      this.skillLevels.set(skill.id, nextLevel);
+      this.autoSkillCursor = idx + 1;
+      this.juice.spawnShockwave(
+        this.width / 2,
+        this.height / 2,
+        86,
+        skill.accentColor
+      );
+      this.emitHud(true);
+      return;
+    }
+
+    this.awardFlow(30);
+  }
+
+  /**
+   * 键盘输入入口：
+   * 注意：即便处于 Hitstop 顿帧期间，依然立即响应击键，绝不吞键或阻塞输入！
+   */
+  public handleKeyDown(e: KeyboardEvent): void {
+    if (!this.running || this.gameOver || this.paused) {
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    // 空格键触发 EMP 震荡波（需已解锁）
+    if (e.code === 'Space' || e.key === ' ') {
+      e.preventDefault();
+      this.tryTriggerEmp();
+      return;
+    }
+
+    // Tab 或 Backspace 立即取消当前锁定（怪物或机关），不触发卡壳
+    if (e.key === 'Tab' || e.key === 'Backspace') {
+      e.preventDefault();
+      if (this.lockedEnemyId !== null || this.lockedPropId !== null) {
+        this.lockedEnemyId = null;
+        this.lockedPropId = null;
+        this.juice.spawnFloatingText(
+          this.width / 2,
+          this.height / 2 - 38,
+          '切换锁定',
+          '#94a3b8',
+          0.9
+        );
+      }
+      return;
+    }
+
+    // 仅处理单个英文字母
+    if (e.key.length !== 1 || !/^[a-zA-Z]$/.test(e.key)) {
+      return;
+    }
+    e.preventDefault();
+
+    // 防乱按惩罚：卡壳期间拒绝输入
+    if (this.jamTimer > 0) {
+      audioManager.playWeaponJam();
+      return;
+    }
+
+    const pressed = e.key.toLowerCase();
+    const now = performance.now();
+
+    // 优先检查是否已锁定战场互动机关
+    const lockedProp = this.getLockedProp();
+    if (lockedProp) {
+      this.handlePropKeystroke(lockedProp, pressed, now);
+      return;
+    }
+
+    let target = this.getLockedEnemy();
+
+    // 若当前未锁定任何目标，先检查首字母匹配的互动机关，再查最近匹配敌人（首字母全局严格唯一）
+    if (!target) {
+      const matchedProp = this.props.find(
+        (p) => p.alive && p.word[p.typedIndex] === pressed
+      );
+      if (matchedProp) {
+        this.lockedPropId = matchedProp.id;
+        this.handlePropKeystroke(matchedProp, pressed, now);
+        return;
+      }
+
+      const candidate = this.findNearestEnemyByInitial(pressed);
+      if (!candidate) {
+        this.triggerWeaponJam(null, pressed, now);
+        return;
+      }
+      this.lockedEnemyId = candidate.id;
+      target = candidate;
+    }
+
+    const expectedChar = target.word[target.typedIndex];
+    if (!expectedChar) {
+      this.lockedEnemyId = null;
+      return;
+    }
+
+    // 同步向 KeybrEngine 上报击键数据，驱动全局盲打进度
+    const ksResult = this.engine.recordKeystroke(expectedChar, pressed, now);
+    this.recordRunLetterStat(
+      expectedChar as Letter,
+      ksResult.correct,
+      ksResult.latencyMs
+    );
+
+    if (ksResult.correct) {
+      this.runHits += 1;
+      this.combo += 1;
+      if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+      this.awardFlow(expectedChar === this.engine.getWeakestKey() ? 6 : 2);
+
+      this.onLetterHit(target, expectedChar);
+    } else {
+      this.runMisses += 1;
+      this.triggerWeaponJam(expectedChar, pressed, now);
+    }
+  }
+
+  /** 记录本局单键表现（用于战后罪魁祸首诊断） */
+  private recordRunLetterStat(
+    letter: Letter,
+    correct: boolean,
+    latencyMs: number | null
+  ): void {
+    if (!(LETTER_UNLOCK_ORDER as readonly string[]).includes(letter)) return;
+    let bucket = this.runLetterStats.get(letter);
+    if (!bucket) {
+      bucket = { hits: 0, misses: 0, latencySum: 0, latencyCount: 0 };
+      this.runLetterStats.set(letter, bucket);
+    }
+    if (correct) {
+      bucket.hits += 1;
+      if (latencyMs !== null && latencyMs < 2000) {
+        bucket.latencySum += latencyMs;
+        bucket.latencyCount += 1;
+      }
+    } else {
+      bucket.misses += 1;
+    }
+  }
+
+  /** 敲错字母触发 0.3s 武器卡壳，中断连击（心流时停减少 35% 卡壳惩罚） */
+  private triggerWeaponJam(
+    expectedChar: string | null,
+    _actual: string,
+    _now: number
+  ): void {
+    let duration = 0.3;
+    if ((this.skillLevels.get('chrono_freeze') ?? 0) > 0) {
+      duration *= 0.65;
+    }
+    this.jamTimer = Math.max(0.12, duration);
+    this.combo = 0;
+    this.killStreak = 0;
+    this.loseFlow(6);
+
+    audioManager.playWeaponJam();
+    this.dungeonBg.triggerJamPulse();
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    this.juice.addDirectionalShake(Math.random() - 0.5, Math.random() - 0.5, 4);
+    this.juice.spawnFloatingText(
+      cx,
+      cy - 34,
+      expectedChar ? `卡壳! 应敲 [${expectedChar.toUpperCase()}]` : '武器卡壳!',
+      '#fb7185',
+      1.05
+    );
+    this.emitHud(true);
+  }
+
+  /** 按当前唯一主神器（含觉醒形态）发射单字控场弹道（100% 纯控场，零自动秒杀） */
+  private fireMainWeaponShot(
+    cx: number,
+    cy: number,
+    enemy: Enemy,
+    _dirX: number,
+    _dirY: number,
+    dist: number
+  ): void {
+    const weapon = this.getCurrentWeapon();
+    const isEvo = !!weapon.evolved;
+    const stage = this.weaponStage;
+    const rangeScale = 1 + stage * 0.12;
+    const forceScale = 1 + stage * 0.15;
+    const shotColor = isEvo ? '#facc15' : weapon.color;
+    const baseAng = Math.atan2(enemy.y - cy, enemy.x - cx);
+
+    if (weapon.style === 'pierce_laser') {
+      // ⚡ 电弧能量光剑 / 觉醒【超载双生光剑】：全屏贯穿电弧，击退并麻痹直线上所有敌人！
+      const maxLen = Math.hypot(this.width, this.height);
+      const offsets = isEvo ? [-0.08, 0.08] : stage >= 2 ? [-0.05, 0.05] : [0];
+      for (const off of offsets) {
+        const ang = baseAng + off;
+        const ldx = Math.cos(ang);
+        const ldy = Math.sin(ang);
+        this.laserBeams.push({
+          x1: cx,
+          y1: cy,
+          x2: cx + ldx * maxLen,
+          y2: cy + ldy * maxLen,
+          color: shotColor,
+          life: 0.16,
+          maxLife: 0.16,
+        });
+        for (const other of this.enemies) {
+          if (!other.alive || other.id === enemy.id || !this.isEnemyVisible(other)) continue;
+          const vx = other.x - cx;
+          const vy = other.y - cy;
+          const proj = vx * ldx + vy * ldy;
+          if (proj <= 0) continue;
+          const perp = Math.abs(vx * -ldy + vy * ldx);
+          if (perp <= other.radius + 22) {
+            this.applyKnockback(other, ldx, ldy, (isEvo ? 185 : 135) * forceScale);
+            this.applyFreeze(other, isEvo ? 0.55 : 0.35);
+            other.flashTimer = 0.05;
+          }
+        }
+      }
+    } else if (weapon.style === 'rocket') {
+      // 💥 紫晶脉冲手炮 / 觉醒【虚空坍缩重炮】：单字轰出脉冲气浪震退目标周围怪群！
+      const offsets = isEvo ? [-0.09, 0.09] : stage >= 2 ? [-0.05, 0.05] : [0];
+      for (const off of offsets) {
+        const ang = baseAng + off;
+        this.spawnBullet(
+          cx,
+          cy,
+          cx + Math.cos(ang) * (dist + 16),
+          cy + Math.sin(ang) * (dist + 16),
+          shotColor,
+          'rocket'
+        );
+      }
+      const splashR = (isEvo ? 115 : 85) * rangeScale;
+      this.juice.spawnShockwave(enemy.x, enemy.y, splashR, '#c084fc');
+      for (const other of this.enemies) {
+        if (!other.alive || other.id === enemy.id || !this.isEnemyVisible(other)) continue;
+        const ox = other.x - enemy.x;
+        const oy = other.y - enemy.y;
+        const od = Math.hypot(ox, oy);
+        if (od <= splashR) {
+          this.applyKnockback(
+            other,
+            ox / (od || 1),
+            oy / (od || 1),
+            (isEvo ? 155 : 110) * forceScale
+          );
+          other.flashTimer = 0.04;
+        }
+      }
+    } else if (weapon.style === 'blood_whip') {
+      // 💀 诅咒死神巨镰 / 觉醒【冥府噬魂巨镰】：左右双向横扫巨镰震退两侧近身敌群！
+      const range = (isEvo ? 280 : 215) * rangeScale;
+      this.spawnBullet(cx, cy, cx + range, cy, shotColor, 'blood_whip');
+      this.spawnBullet(cx, cy, cx - range, cy, shotColor, 'blood_whip');
+      if (isEvo) {
+        this.spawnBullet(cx, cy, cx + range, cy - 34, shotColor, 'blood_whip');
+        this.spawnBullet(cx, cy, cx - range, cy + 34, shotColor, 'blood_whip');
+      }
+      for (const other of this.enemies) {
+        if (!other.alive || other.id === enemy.id || !this.isEnemyVisible(other)) continue;
+        if (Math.abs(other.x - cx) <= range && Math.abs(other.y - cy) <= (isEvo ? 96 : 66)) {
+          const sx = other.x >= cx ? 1 : -1;
+          this.applyKnockback(other, sx, 0, (isEvo ? 185 : 140) * forceScale);
+          other.flashTimer = 0.04;
+        }
+      }
+    } else if (weapon.style === 'prism_bow') {
+      // 🏹 雷霆风暴神弓 / 觉醒【苍穹万钧神弓】：向周围 2~4 名最近敌人折射风暴雷矢推开牵制！
+      const shots = isEvo ? 3 : stage >= 2 ? 2 : 1;
+      for (let i = 0; i < shots; i++) {
+        const ang = baseAng + (i - (shots - 1) / 2) * 0.14;
+        this.spawnBullet(
+          cx,
+          cy,
+          cx + Math.cos(ang) * dist,
+          cy + Math.sin(ang) * dist,
+          shotColor,
+          'prism_bow'
+        );
+      }
+      this.triggerRicochet(enemy, isEvo ? 4 : 2, isEvo, isEvo ? 145 : 110);
+    } else {
+      // 🗡️ 黄金圣歌剑 (blade_wave) & ❄️ 凛冬星辰冰刃 (crystal_katana)：单字挥斩溅射近身怪
+      const offsets = isEvo ? [-0.09, 0.09] : stage >= 2 ? [-0.05, 0.05] : [0];
+      for (const off of offsets) {
+        const ang = baseAng + off;
+        this.spawnBullet(
+          cx,
+          cy,
+          cx + Math.cos(ang) * (dist + 20),
+          cy + Math.sin(ang) * (dist + 20),
+          shotColor,
+          weapon.style
+        );
+      }
+      if (weapon.style === 'crystal_katana') {
+        this.applyFreeze(enemy, isEvo ? 0.6 : 0.35);
+      }
+      const cleaveR =
+        (weapon.style === 'crystal_katana'
+          ? isEvo
+            ? 105
+            : 80
+          : isEvo
+          ? 95
+          : 66) * rangeScale;
+      for (const other of this.enemies) {
+        if (!other.alive || other.id === enemy.id || !this.isEnemyVisible(other)) continue;
+        const ox = other.x - enemy.x;
+        const oy = other.y - enemy.y;
+        const od = Math.hypot(ox, oy);
+        if (od <= cleaveR) {
+          this.applyKnockback(
+            other,
+            ox / (od || 1),
+            oy / (od || 1),
+            (isEvo ? 130 : 90) * forceScale,
+            true
+          );
+          if (weapon.style === 'crystal_katana') this.applyFreeze(other, 0.45);
+          other.flashTimer = 0.03;
+        }
+      }
+    }
+
+    // 💎 天赋「风雷折射」 & 金色融合【电磁引力场】：单字额外折射追踪魔球弹开最近敌人并打断冲刺
+    const prismLv = this.skillLevels.get('ricochet_prism') ?? 0;
+    const hasEmVortex = this.activeFusions.has('electromagnetic_vortex');
+    if (prismLv > 0) {
+      this.triggerRicochet(enemy, prismLv, hasEmVortex, hasEmVortex ? 145 : 115);
+    }
+  }
+
+  /** 向目标周围最近敌人折射弹射追踪魔球（纯击退 + 打断盗贼冲刺 + 可选感电麻痹，零秒杀） */
+  private triggerRicochet(
+    source: Enemy,
+    bounces: number,
+    paralyze: boolean,
+    knockForce = 115
+  ): void {
+    const nearby = this.enemies
+      .filter((e) => e.alive && e.id !== source.id && this.isEnemyVisible(e))
+      .sort(
+        (a, b) =>
+          Math.hypot(a.x - source.x, a.y - source.y) -
+          Math.hypot(b.x - source.x, b.y - source.y)
+      )
+      .slice(0, bounces);
+
+    for (const target of nearby) {
+      const dx = target.x - source.x;
+      const dy = target.y - source.y;
+      const d = Math.hypot(dx, dy) || 1;
+      this.spawnBullet(source.x, source.y, target.x, target.y, '#38bdf8', 'homing_orb');
+      if (target.dashActiveTimer > 0) {
+        target.dashActiveTimer = 0;
+      }
+      this.applyKnockback(target, dx / d, dy / d, knockForce);
+      if (paralyze) {
+        this.applyFreeze(target, 0.6);
+      }
+      target.flashTimer = 0.04;
+    }
+  }
+
+  /** ⏳ 触发全屏时空静止（强制冻结定身所有可视敌人，零秒杀） */
+  private triggerChronoFreeze(duration: number, label: string): void {
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    audioManager.playTimeStop();
+    this.juice.spawnShockwave(cx, cy, Math.max(this.width, this.height) * 0.72, '#e879f9');
+    this.juice.spawnFloatingText(cx, cy - 58, label, '#e879f9', 1.38);
+    for (const e of this.enemies) {
+      if (!e.alive || !this.isEnemyVisible(e)) continue;
+      e.freezeTimer = Math.max(e.freezeTimer, e.isBoss ? duration * 0.55 : duration);
+      e.flashTimer = 0.06;
+    }
+  }
+
+  /** 字母命中反馈（轻击无顿帧；完成单词触发唯一手动处决） */
+  private onLetterHit(enemy: Enemy, hitChar: string): void {
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    const dx = enemy.x - cx;
+    const dy = enemy.y - cy;
+    const dist = Math.hypot(dx, dy) || 1;
+    const dirX = dx / dist;
+    const dirY = dy / dist;
+
+    this.playerAimAngle = Math.atan2(dy, dx);
+    this.playerFacingLeft = dx < 0;
+    // 交替触发 Attack1 / Attack2 双段连斩
+    this.playerAttackVariant = this.playerAttackVariant === 1 ? 2 : 1;
+    this.playerAttackTimer = 0.25;
+    if (this.playerAttackVariant === 1) {
+      this.playerAttackSprite.reset();
+    } else {
+      this.playerAttack2Sprite.reset();
+    }
+    this.playerRecoil = 6;
+    this.playerScaleX = 1.18;
+    this.playerScaleY = 0.86;
+
+    this.fireMainWeaponShot(cx, cy, enemy, dirX, dirY, dist);
+
+    enemy.typedIndex += 1;
+    enemy.flashTimer = 0.036;
+    enemy.hitAnimTimer = 0.16;
+    this.applyKnockback(enemy, dirX, dirY, 95, true);
+    enemy.scaleX = 1.24;
+    enemy.scaleY = 0.78;
+
+    // 重甲强盗生态特性：敲过半进度触发红眼狂暴（移速 +30%）
+    if (
+      enemy.kind === 'heavy_bandit' &&
+      !enemy.enraged &&
+      enemy.typedIndex >= Math.ceil(enemy.word.length / 2)
+    ) {
+      enemy.enraged = true;
+      this.juice.spawnFloatingText(enemy.x, enemy.y - 34, '狂暴!', '#fb7185', 1.1);
+    }
+
+    // 薄弱键精英怪：敲中薄弱字母或进度过半时触发碎盾反馈（解除霸体）
+    if (
+      enemy.isElite &&
+      enemy.shieldActive &&
+      (hitChar === enemy.weakKey || enemy.typedIndex >= Math.ceil(enemy.word.length / 2))
+    ) {
+      enemy.shieldActive = false;
+      audioManager.playShieldBreak();
+      this.juice.spawnShockwave(enemy.x, enemy.y, 56, '#fde047');
+      this.juice.triggerShieldBreakSlash(enemy.x, enemy.y, Math.atan2(dirY, dirX));
+      this.juice.spawnFloatingText(enemy.x, enemy.y - 34, '破盾!', '#fde047', 1.1);
+    }
+
+    if (enemy.typedIndex >= enemy.word.length) {
+      // Boss 多段连词血条：击破当前词后破防退后并切换下一词，直到全部击破才处决！
+      if (enemy.isBoss && (enemy.bossPhasesRemaining ?? 1) > 1) {
+        enemy.bossPhasesRemaining = (enemy.bossPhasesRemaining ?? 2) - 1;
+        enemy.typedIndex = 0;
+        const activeInitials = this.collectActiveInitials(enemy.id);
+        enemy.word = this.engine.nextWord({
+          focusKey: this.engine.getWeakestKey(),
+          excludeInitials: activeInitials,
+          minLength: 5,
+          maxLength: 8,
+        });
+        enemy.knockX += dirX * 260;
+        enemy.knockY += dirY * 260;
+        enemy.flashTimer = 0.08;
+        audioManager.playKillExecution(true);
+        this.juice.triggerKillExecution(enemy.x, enemy.y, dirX, dirY, true);
+        this.juice.spawnShockwave(enemy.x, enemy.y, 130, '#f43f5e');
+        this.juice.spawnFloatingText(
+          enemy.x,
+          enemy.y - 46,
+          `BOSS 破防! 剩余 ${enemy.bossPhasesRemaining} 段`,
+          '#fde047',
+          1.25
+        );
+        this.emitHud(true);
+        return;
+      }
+
+      // 单词完整敲完：全场唯一击杀敌人的方式！
+      this.executeEnemy(enemy, dirX, dirY);
+    } else {
+      // 单字轻击：3 颗火花 + 按武器类型差异化清脆短音效（音高随连击微升），严禁顿帧
+      audioManager.playWeaponLightHit(this.getCurrentWeapon().style, this.combo);
+      this.juice.triggerLightHit(
+        enemy.x,
+        enemy.y,
+        dirX,
+        dirY,
+        enemy.isElite ? '#fde047' : this.getCurrentWeapon().color
+      );
+      if (this.weaponStage >= 1) {
+        audioManager.playWeaponEcho(this.combo, this.weaponStage);
+        this.juice.triggerLightHit(
+          enemy.x - dirX * (7 + this.weaponStage * 3),
+          enemy.y - dirY * (7 + this.weaponStage * 3),
+          -dirX,
+          -dirY,
+          this.weaponStage >= 3 ? '#fde047' : '#bae6fd'
+        );
+      }
+    }
+  }
+
+  /**
+   * 玩家亲手敲完单词处决敌人：
+   * Hitstop + 定向屏震 + 像素斩击 + 掉落经验 + 触发主神器与纯控场技能（绝不自动秒杀其他存活怪！）
+   */
+  private executeEnemy(enemy: Enemy, dirX: number, dirY: number): void {
+    if (!enemy.alive) return;
+    enemy.alive = false;
+    if (this.lockedEnemyId === enemy.id) {
+      this.lockedEnemyId = null;
+    }
+
+    this.kills += 1;
+    this.manualKills += 1;
+    this.killStreak += 1;
+    this.awardFlow(enemy.isBoss ? 40 : enemy.isElite ? 26 : 12);
+    if (this.killStreak === 3) audioManager.playStreakMilestone(1);
+    else if (this.killStreak === 6) audioManager.playStreakMilestone(2);
+    else if (this.killStreak === 10) audioManager.playStreakMilestone(3);
+    else if (this.killStreak === 16) audioManager.playStreakMilestone(4);
+    else if (this.killStreak === 25) audioManager.playStreakMilestone(5);
+
+    if (enemy.isElite) {
+      this.eliteKills += 1;
+    }
+
+    this.engine.recordWordCompleted();
+    audioManager.playKillExecution(enemy.isElite);
+    this.juice.triggerKillExecution(enemy.x, enemy.y, dirX, dirY, enemy.isElite);
+    this.dungeonBg.triggerKillRipple(enemy.isElite);
+
+    // === 当前唯一手持传奇神器（含觉醒形态）的处决纯控场特效 ===
+    const weapon = this.getCurrentWeapon();
+    const isEvo = !!weapon.evolved;
+    const cx0 = this.width / 2;
+    const cy0 = this.height / 2;
+
+    if (weapon.style === 'blade_wave') {
+      // 🗡️ 黄金圣歌剑 / 觉醒【圣歌裁决巨剑】：释放 125px → 210px 圣光冲击气浪推开近身敌群（觉醒附带 1.2s 眩晕）
+      const r = isEvo ? 210 : 125;
+      this.triggerControlBladeWave(enemy.x, enemy.y, r, isEvo ? 310 : 210, isEvo ? 1.2 : 0);
+    } else if (weapon.style === 'pierce_laser') {
+      // ⚡ 电弧能量光剑 / 觉醒【超载双生光剑】：目标处爆开感电磁场麻痹定身并震退路径敌群
+      const r = isEvo ? 175 : 130;
+      const maxLen = Math.hypot(this.width, this.height);
+      this.juice.spawnShockwave(enemy.x, enemy.y, r, '#22d3ee');
+      for (const other of this.enemies) {
+        if (!other.alive || other.id === enemy.id || !this.isEnemyVisible(other)) continue;
+        const vx = other.x - cx0;
+        const vy = other.y - cy0;
+        const proj = vx * dirX + vy * dirY;
+        const onLine = proj > 0 && proj <= maxLen && Math.abs(vx * -dirY + vy * dirX) <= other.radius + 34;
+        const nearHit = Math.hypot(other.x - enemy.x, other.y - enemy.y) <= r;
+        if (onLine || nearHit) {
+          this.applyKnockback(other, dirX, dirY, isEvo ? 260 : 195);
+          this.applyFreeze(other, isEvo ? 1.35 : 0.95);
+          other.flashTimer = 0.05;
+        }
+      }
+    } else if (weapon.style === 'rocket') {
+      // 💥 紫晶脉冲手炮 / 觉醒【虚空坍缩重炮】：在处决点生成引力漩涡聚拢束缚周围敌群！
+      audioManager.playGravityWell();
+      this.gravityWells.push({
+        x: enemy.x,
+        y: enemy.y,
+        radius: isEvo ? 185 : 140,
+        life: isEvo ? 2.8 : 2.0,
+        maxLife: isEvo ? 2.8 : 2.0,
+        supernova: this.activeFusions.has('electromagnetic_vortex'),
+      });
+      if (this.gravityWells.length > 5) this.gravityWells.shift();
+    } else if (weapon.style === 'blood_whip') {
+      // 💀 诅咒死神巨镰 / 觉醒【冥府噬魂巨镰】：扩散暗黑恐惧震退波 + 定期汲取灵魂回血！
+      const healEvery = isEvo ? 6 : 10;
+      const r = isEvo ? 185 : 135;
+      this.juice.spawnShockwave(enemy.x, enemy.y, r, '#fb7185');
+      for (const other of this.enemies) {
+        if (!other.alive || other.id === enemy.id || !this.isEnemyVisible(other)) continue;
+        const ox = other.x - enemy.x;
+        const oy = other.y - enemy.y;
+        const od = Math.hypot(ox, oy);
+        if (od <= r) {
+          this.applyKnockback(other, ox / (od || 1), oy / (od || 1), isEvo ? 260 : 195);
+          if (isEvo) this.applyFreeze(other, 0.75);
+          other.flashTimer = 0.04;
+        }
+      }
+      if (this.manualKills % healEvery === 0 && this.playerHp < this.playerMaxHp) {
+        this.playerHp = Math.min(this.playerMaxHp, this.playerHp + 1);
+        this.juice.spawnFloatingText(cx0, cy0 - 44, '💀 噬魂汲取 +1 HP', '#4ade80', 1.22);
+      }
+    } else if (weapon.style === 'crystal_katana') {
+      // ❄️ 凛冬星辰冰刃 / 觉醒【永恒凛冬神刃】：1 路 → 三叉戟 3 路寒冰地刺冻结整条路径敌人！
+      audioManager.playFrostNova(false);
+      const baseAng = Math.atan2(dirY, dirX);
+      const lanes = isEvo ? [-0.32, 0, 0.32] : [0];
+      for (const laneOff of lanes) {
+        const ldx = Math.cos(baseAng + laneOff);
+        const ldy = Math.sin(baseAng + laneOff);
+        for (let s = 1; s <= 5; s++) {
+          const sx = enemy.x + ldx * s * 42;
+          const sy = enemy.y + ldy * s * 42;
+          this.iceSpikes.push({
+            x: sx,
+            y: sy,
+            height: 22 + (s % 2) * 8,
+            life: 0.65,
+            maxLife: 0.65,
+          });
+          for (const other of this.enemies) {
+            if (!other.alive || other.id === enemy.id || !this.isEnemyVisible(other)) continue;
+            if (Math.hypot(other.x - sx, other.y - sy) <= 42) {
+              this.applyFreeze(other, 1.8);
+              this.applyKnockback(other, ldx, ldy, 200, true);
+              other.flashTimer = 0.05;
+            }
+          }
+        }
+      }
+    } else if (weapon.style === 'prism_bow') {
+      // 🏹 雷霆风暴神弓 / 觉醒【苍穹万钧神弓】：处决向周围 4~6 名敌人连锁弹射风暴雷矢麻痹震退！
+      this.triggerRicochet(enemy, isEvo ? 6 : 4, true, isEvo ? 200 : 160);
+    }
+
+    // 毒菇怪临终孢子爆裂：震退周围怪物，提供额外空间缓冲
+    if (enemy.kind === 'mushroom') {
+      this.juice.spawnShockwave(enemy.x, enemy.y, 115, '#4ade80');
+      for (const other of this.enemies) {
+        if (!other.alive || other.id === enemy.id) continue;
+        const dx = other.x - enemy.x;
+        const dy = other.y - enemy.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= 115) {
+          this.applyKnockback(other, dx / (d || 1), dy / (d || 1), 190);
+        }
+      }
+    }
+
+    // 生成怪物倒地死亡动画 + 2 秒半透明尸体残留
+    const defaultLeft = DEFAULT_FACING_LEFT.has(enemy.kind);
+    const shouldFlip = defaultLeft
+      ? enemy.x < this.width / 2
+      : enemy.x > this.width / 2;
+    this.corpses.push({
+      kind: enemy.kind,
+      x: enemy.x,
+      y: enemy.y,
+      flipX: shouldFlip,
+      isElite: enemy.isElite,
+      animElapsed: 0,
+      animDuration: this.getEnemyDeathDuration(enemy.kind, enemy.isElite),
+      lingerRemaining: 2.0,
+      lingerTotal: 2.0,
+    });
+    if (this.corpses.length > 45) {
+      this.corpses.shift();
+    }
+
+    // 掉落经验球（全部由玩家亲手处决，100% 满额经验）
+    const orbCount = enemy.isBoss ? 4 : enemy.isElite ? 2 : 1;
+    const baseXp = enemy.isBoss
+      ? 12
+      : enemy.isElite
+      ? 9
+      : Math.round((4 + Math.floor(enemy.word.length * 0.4)) * enemy.xpScale);
+
+    for (let i = 0; i < orbCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 55 + Math.random() * 65;
+      this.xpOrbs.push({
+        x: enemy.x,
+        y: enemy.y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        value: baseXp,
+        isEliteDrop: enemy.isElite,
+        age: 0,
+      });
+    }
+
+    // === 1. ⚔️ 居合气浪 & 金色融合【绝对剑域】：大范围冲击气浪强力推开周围敌群 ===
+    const bladeWaveLv = this.skillLevels.get('blade_wave') ?? 0;
+    const hasBladeDomain = this.activeFusions.has('absolute_blade_domain');
+    if (bladeWaveLv > 0) {
+      const waveRadius = (130 + bladeWaveLv * 35) * (hasBladeDomain ? 1.4 : 1);
+      const waveForce = 215 * (1 + bladeWaveLv * 0.25) * (hasBladeDomain ? 1.35 : 1);
+      this.triggerControlBladeWave(enemy.x, enemy.y, waveRadius, waveForce, 0);
+    }
+
+    // === 2. ❄️ 寒冰新星：扩散冰环将周围敌人冻结定身 ===
+    const frostNovaLv = this.skillLevels.get('frost_nova') ?? 0;
+    if (frostNovaLv > 0) {
+      const radius = 120 + frostNovaLv * 30;
+      const freezeDur = 1.1 + frostNovaLv * 0.35;
+      this.triggerFrostNova(enemy.x, enemy.y, radius, freezeDur);
+    }
+
+    // === 3. 🔥 焦土泥潭 & 金色融合【极寒冻土】：留下高减速焦土区域，结束时可选释放冰环 ===
+    const pyreLv = this.skillLevels.get('corpse_pyre') ?? 0;
+    const hasArctic = this.activeFusions.has('arctic_permafrost');
+    if (pyreLv > 0) {
+      const life = 2.8 + pyreLv * 0.6;
+      const radius = (85 + pyreLv * 22) * (hasArctic ? 1.35 : 1);
+      this.fireZones.push({
+        x: enemy.x,
+        y: enemy.y,
+        radius,
+        life,
+        maxLife: life,
+        detonateIn: null,
+        canChain: hasArctic,
+      });
+      if (this.fireZones.length > 18) {
+        this.fireZones.shift();
+      }
+    }
+
+    // === 4. 🌑 引力黑洞 & 金色融合【电磁引力场】：聚拢束缚散乱敌群 ===
+    const gravLv = this.skillLevels.get('gravity_well') ?? 0;
+    const hasEmVortex = this.activeFusions.has('electromagnetic_vortex');
+    if (gravLv > 0) {
+      const every = Math.max(2, 5 - gravLv);
+      if (this.manualKills % every === 0) {
+        audioManager.playGravityWell();
+        const life = 2.4 + gravLv * 0.4;
+        this.gravityWells.push({
+          x: enemy.x,
+          y: enemy.y,
+          radius: (150 + gravLv * 22) * (hasEmVortex ? 1.35 : 1),
+          life,
+          maxLife: life,
+          supernova: hasEmVortex,
+        });
+        if (this.gravityWells.length > 5) this.gravityWells.shift();
+      }
+    }
+
+    // === 5. ⏳ 心流时停：达到连杀阶梯自动触发全屏时空静止 ===
+    const chronoLv = this.skillLevels.get('chrono_freeze') ?? 0;
+    if (chronoLv > 0) {
+      const needStreak = Math.max(8, 14 - chronoLv * 2);
+      if (this.killStreak > 0 && this.killStreak % needStreak === 0) {
+        this.triggerChronoFreeze(2.2 + chronoLv * 0.4, '⏳ 心流时停!');
+      }
+    }
+
+    // === 6. ⚔️ 心流进化：每阶段增加一种立刻能感知的处决余波 ===
+    if (this.weaponStage > 0) {
+      const stageRadius = 72 + this.weaponStage * 24;
+      this.juice.spawnShockwave(
+        enemy.x,
+        enemy.y,
+        stageRadius,
+        this.weaponStage >= 2 ? '#7dd3fc' : '#38bdf8'
+      );
+      for (const other of this.enemies) {
+        if (!other.alive || other.id === enemy.id || !this.isEnemyVisible(other)) continue;
+        const dx = other.x - enemy.x;
+        const dy = other.y - enemy.y;
+        const d = Math.hypot(dx, dy);
+        if (d > stageRadius) continue;
+        this.applyKnockback(
+          other,
+          dx / (d || 1),
+          dy / (d || 1),
+          58 + this.weaponStage * 22
+        );
+        if (this.weaponStage >= 2) {
+          this.applyFreeze(other, 0.35 + this.weaponStage * 0.15);
+        }
+      }
+    }
+
+    if (
+      this.weaponStage >= 3 &&
+      this.combo >= 10 &&
+      this.manualKills % 5 === 0
+    ) {
+      this.triggerChronoFreeze(0.9, '⚔️ 终局共鸣!');
+      this.juice.addDirectionalShake(0, 1, 8);
+    }
+
+    if (enemy.isBoss) {
+      this.finishRun(true);
+      return;
+    }
+    this.emitHud(true);
+  }
+
+  /** ⚔️ 纯控场冲击气浪：强力推开范围内怪物（可选附带眩晕定身，零秒杀） */
+  private triggerControlBladeWave(
+    x: number,
+    y: number,
+    radius: number,
+    force: number,
+    stunSec: number
+  ): void {
+    audioManager.playSwordWave();
+    this.juice.spawnShockwave(x, y, radius, stunSec > 0 ? '#facc15' : '#38bdf8');
+
+    for (const other of this.enemies) {
+      if (!other.alive || !this.isEnemyVisible(other)) continue;
+      const ox = other.x - x;
+      const oy = other.y - y;
+      const od = Math.hypot(ox, oy);
+      if (od > radius) continue;
+
+      this.applyKnockback(other, ox / (od || 1), oy / (od || 1), force, true);
+      if (stunSec > 0) {
+        this.applyFreeze(other, stunSec);
+      }
+      other.flashTimer = 0.04;
+    }
+  }
+
+  /** ❄️ 纯控场寒冰新星：冻结定身范围内所有敌人（零秒杀） */
+  private triggerFrostNova(
+    x: number,
+    y: number,
+    radius: number,
+    freezeDur: number
+  ): void {
+    audioManager.playFrostNova(false);
+    this.juice.spawnShockwave(x, y, radius, '#7dd3fc');
+
+    for (const other of this.enemies) {
+      if (!other.alive || !this.isEnemyVisible(other)) continue;
+      const dx = other.x - x;
+      const dy = other.y - y;
+      const d = Math.hypot(dx, dy);
+      if (d > radius) continue;
+      this.applyFreeze(other, freezeDur);
+      this.applyKnockback(other, dx / (d || 1), dy / (d || 1), 115);
+    }
+  }
+
+  /** 主动技能：空格 EMP 救命电磁脉冲（全屏强力震飞 + 麻痹定身，融合【终焉时停】全屏冰封 3.5s！零秒杀） */
+  private tryTriggerEmp(): void {
+    const empLv = this.skillLevels.get('emp_blast') ?? 0;
+    if (empLv <= 0 || this.empCooldown > 0) return;
+
+    const hasTheWorld = this.activeFusions.has('the_world');
+    let cooldownTotal = Math.max(7, 13.5 - empLv * 2);
+    if (hasTheWorld) {
+      cooldownTotal *= 0.7;
+    }
+    this.empCooldown = cooldownTotal;
+
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    const stunDur = 1.0 + empLv * 0.35;
+
+    if (hasTheWorld) {
+      audioManager.playTimeStop();
+    } else {
+      audioManager.playEmpBlast();
+    }
+    this.juice.spawnShockwave(
+      cx,
+      cy,
+      Math.max(this.width, this.height) * 0.68,
+      hasTheWorld ? '#e879f9' : '#22d3ee'
+    );
+    this.juice.addDirectionalShake(0, 1, 9);
+    this.juice.spawnFloatingText(
+      cx,
+      cy - 42,
+      hasTheWorld ? '🕰️ THE WORLD · 终焉时停!' : '💥 EMP 全屏震飞麻痹!',
+      hasTheWorld ? '#e879f9' : '#22d3ee',
+      hasTheWorld ? 1.4 : 1.25
+    );
+
+    for (const enemy of this.enemies) {
+      if (!enemy.alive || !this.isEnemyVisible(enemy)) continue;
+      const dx = enemy.x - cx;
+      const dy = enemy.y - cy;
+      const d = Math.hypot(dx, dy) || 1;
+      const nx = dx / d;
+      const ny = dy / d;
+
+      enemy.knockX += nx * 360;
+      enemy.knockY += ny * 360;
+      enemy.flashTimer = 0.08;
+      if (enemy.dashActiveTimer > 0) enemy.dashActiveTimer = 0;
+
+      if (hasTheWorld) {
+        enemy.freezeTimer = Math.max(enemy.freezeTimer, enemy.isBoss ? 2.2 : 3.5);
+      } else {
+        this.applyFreeze(enemy, stunDur);
+      }
+    }
+
+    this.emitHud(true);
+  }
+
+  /** 从对象池发射当前主神器的像素弹道 */
+  private spawnBullet(
+    x: number,
+    y: number,
+    tx: number,
+    ty: number,
+    color: string,
+    style: AttackStyle
+  ): void {
+    const b = this.bulletPool.acquire();
+    const duration = 0.14;
+    b.startX = x;
+    b.startY = y;
+    b.x = x;
+    b.y = y;
+    b.targetX = tx;
+    b.targetY = ty;
+    const dx = tx - x;
+    const dy = ty - y;
+    b.vx = dx / duration;
+    b.vy = dy / duration;
+    b.color = color;
+    b.life = duration;
+    b.maxLife = duration;
+    b.style = style;
+    b.spin = Math.random() * Math.PI * 2;
+  }
+
+  /** 收集当前场上所有存活敌人与互动机关已占用的首字母（全局严格唯一防误锁） */
+  private collectActiveInitials(excludeEnemyId?: number): Set<string> {
+    const used = new Set<string>();
+    for (const e of this.enemies) {
+      if (e.alive && e.id !== excludeEnemyId && e.typedIndex < e.word.length) {
+        used.add(e.word[0]);
+      }
+    }
+    for (const p of this.props) {
+      if (p.alive && p.typedIndex < p.word.length) {
+        used.add(p.word[0]);
+      }
+    }
+    return used;
+  }
+
+  private getLockedProp(): ArenaProp | null {
+    if (this.lockedPropId === null) return null;
+    const found = this.props.find((p) => p.alive && p.id === this.lockedPropId);
+    if (!found) {
+      this.lockedPropId = null;
+      return null;
+    }
+    return found;
+  }
+
+  /** 处理敲击互动机关的击键与引爆触发 */
+  private handlePropKeystroke(prop: ArenaProp, pressed: string, now: number): void {
+    const expected = prop.word[prop.typedIndex];
+    if (!expected) {
+      this.lockedPropId = null;
+      return;
+    }
+
+    const ksResult = this.engine.recordKeystroke(expected, pressed, now);
+    this.recordRunLetterStat(expected as Letter, ksResult.correct, ksResult.latencyMs);
+
+    if (!ksResult.correct) {
+      this.runMisses += 1;
+      this.triggerWeaponJam(expected, pressed, now);
+      return;
+    }
+
+    this.runHits += 1;
+    this.combo += 1;
+    if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+    this.awardFlow(expected === this.engine.getWeakestKey() ? 6 : 2);
+
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    const dx = prop.x - cx;
+    const dy = prop.y - cy;
+    const dist = Math.hypot(dx, dy) || 1;
+    const dirX = dx / dist;
+    const dirY = dy / dist;
+
+    this.playerAimAngle = Math.atan2(dy, dx);
+    this.playerFacingLeft = dx < 0;
+    this.playerAttackVariant = this.playerAttackVariant === 1 ? 2 : 1;
+    this.playerAttackTimer = 0.25;
+    if (this.playerAttackVariant === 1) this.playerAttackSprite.reset();
+    else this.playerAttack2Sprite.reset();
+
+    const w = this.getCurrentWeapon();
+    this.spawnBullet(cx, cy, prop.x, prop.y, w.color, w.style);
+
+    prop.typedIndex += 1;
+    prop.flashTimer = 0.05;
+
+    if (prop.typedIndex >= prop.word.length) {
+      this.triggerPropEffect(prop, dirX, dirY);
+    } else {
+      audioManager.playWeaponLightHit(w.style, this.combo);
+      this.juice.triggerLightHit(prop.x, prop.y, dirX, dirY, '#fde047');
+    }
+  }
+
+  /** 引爆/触发互动机关的纯控场特效（零自动秒杀） */
+  private triggerPropEffect(prop: ArenaProp, dirX: number, dirY: number): void {
+    prop.alive = false;
+    if (this.lockedPropId === prop.id) this.lockedPropId = null;
+    this.engine.recordWordCompleted();
+    this.awardFlow(15);
+
+    if (prop.kind === 'barrel') {
+      // 🔥 震荡火药桶：230px 巨力气浪，将范围内所有怪物强力震飞并眩晕 1.5s！
+      const blastR = 230;
+      audioManager.playCorpseExplode();
+      this.juice.triggerKillExecution(prop.x, prop.y, dirX, dirY, true);
+      this.juice.spawnShockwave(prop.x, prop.y, blastR, '#fb923c');
+      this.juice.addDirectionalShake(dirX, dirY, 13);
+      this.juice.spawnFloatingText(prop.x, prop.y - 34, '🔥 巨力震飞眩晕!', '#fb923c', 1.35);
+
+      for (const e of this.enemies) {
+        if (!e.alive || !this.isEnemyVisible(e)) continue;
+        const dx = e.x - prop.x;
+        const dy = e.y - prop.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= blastR) {
+          this.applyKnockback(e, dx / (d || 1), dy / (d || 1), 360);
+          this.applyFreeze(e, 1.5);
+          e.flashTimer = 0.08;
+        }
+      }
+    } else if (prop.kind === 'frost_totem') {
+      // ❄️ 寒冰图腾：全屏寒冰新星，强制冰封场上所有可视敌人 3.0 秒！
+      audioManager.playFrostNova(true);
+      this.juice.spawnShockwave(prop.x, prop.y, Math.max(this.width, this.height) * 0.75, '#7dd3fc');
+      this.juice.addDirectionalShake(0, 1, 7);
+      this.juice.spawnFloatingText(prop.x, prop.y - 34, '❄️ 全屏冰封 3s!', '#7dd3fc', 1.35);
+
+      for (const e of this.enemies) {
+        if (!e.alive || !this.isEnemyVisible(e)) continue;
+        e.freezeTimer = Math.max(e.freezeTimer, e.isElite ? 1.8 : 3.0);
+        e.flashTimer = 0.06;
+      }
+    } else {
+      // 💰 逃跑的黄金宝箱：爆 6 颗经验球 + 回 1 HP + 触发一次自动强化
+      audioManager.playSynergyUnlock();
+      this.juice.triggerKillExecution(prop.x, prop.y, dirX, dirY, true);
+      this.juice.spawnShockwave(prop.x, prop.y, 140, '#fde047');
+      this.juice.spawnFloatingText(prop.x, prop.y - 36, '💰 黄金秘宝! +1 HP', '#fde047', 1.35);
+
+      if (this.playerHp < this.playerMaxHp) {
+        this.playerHp = Math.min(this.playerMaxHp, this.playerHp + 1);
+      }
+      for (let i = 0; i < 6; i++) {
+        const ang = (i * Math.PI * 2) / 6;
+        this.xpOrbs.push({
+          x: prop.x,
+          y: prop.y,
+          vx: Math.cos(ang) * 85,
+          vy: Math.sin(ang) * 85,
+          value: 10,
+          isEliteDrop: true,
+          age: 0,
+        });
+      }
+      this.awardFlow(35);
+      this.applyAutoLevelReward();
+    }
+
+    this.emitHud(true);
+  }
+
+  /** 生成战场互动机关（炸药桶 / 寒冰图腾 / 逃跑黄金宝箱） */
+  private spawnArenaProp(kind: PropKind): void {
+    const used = this.collectActiveInitials();
+    const isMimic = kind === 'chest_mimic';
+    const word = this.engine.nextUniqueWord({
+      excludeInitials: used,
+      minLength: isMimic ? 5 : 3,
+      maxLength: isMimic ? 6 : 4,
+    });
+    if (!word) return;
+
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+
+    if (isMimic) {
+      // 横穿屏幕逃跑的黄金宝箱（从左向右或从右向左）
+      const fromLeft = Math.random() < 0.5;
+      const laneY =
+        Math.random() < 0.5
+          ? Math.max(84, cy - 150)
+          : Math.min(this.height - 68, cy + 150);
+      this.props.push({
+        id: this.nextPropId++,
+        kind,
+        x: fromLeft ? 44 : this.width - 44,
+        y: laneY,
+        vx: fromLeft ? 68 : -68,
+        vy: 0,
+        radius: 18,
+        word,
+        typedIndex: 0,
+        life: 14,
+        maxLife: 14,
+        flashTimer: 0,
+        alive: true,
+      });
+      this.juice.spawnFloatingText(cx, 38, '💰 黄金宝箱正在逃跑，快敲词截停!', '#fde047', 1.15);
+      return;
+    }
+
+    // 炸药桶 / 寒冰图腾：刷新在战场中圈安全位置（避开中心玩家与左上羁绊栏）
+    let px = cx;
+    let py = cy;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const ang = Math.random() * Math.PI * 2;
+      const r = 130 + Math.random() * Math.min(130, Math.min(this.width, this.height) * 0.25);
+      px = Math.max(165, Math.min(this.width - 70, cx + Math.cos(ang) * r));
+      py = Math.max(80, Math.min(this.height - 70, cy + Math.sin(ang) * r));
+      if (Math.hypot(px - cx, py - cy) >= 105) break;
+    }
+
+    this.props.push({
+      id: this.nextPropId++,
+      kind,
+      x: px,
+      y: py,
+      vx: 0,
+      vy: 0,
+      radius: 17,
+      word,
+      typedIndex: 0,
+      life: 12,
+      maxLife: 12,
+      flashTimer: 0,
+      alive: true,
+    });
+  }
+
+  /** 刷怪器：保证同屏首字母尽量不重复，并按玩家 WPM 动态缩放移速 */
+  private spawnEnemy(
+    forceElite: boolean,
+    forcedKind?: Exclude<EnemyKind, 'elite'>
+  ): void {
+    const activeInitials = this.collectActiveInitials();
+
+    const weakestKey = this.engine.getWeakestKey();
+    const isElite = forceElite || (!forcedKind && Math.random() < 0.16);
+    const arch = isElite
+      ? null
+      : forcedKind
+      ? ENEMY_ARCHETYPES.find((a) => a.kind === forcedKind) ??
+        rollEnemyArchetype(this.wave)
+      : rollEnemyArchetype(this.wave);
+
+    const minLen = isElite ? 5 : arch!.minWordLen;
+    const maxLen = isElite ? 8 : arch!.maxWordLen;
+
+    // 严格保证同屏所有存活敌人首字母唯一：若当前所有可用首字母均已被占用，则暂缓刷怪
+    const word = this.engine.nextUniqueWord({
+      focusKey: isElite ? weakestKey : null,
+      excludeInitials: activeInitials,
+      minLength: minLen,
+      maxLength: maxLen,
+    });
+    if (!word) {
+      return;
+    }
+
+    // 动态速度：根据玩家历史平均 WPM + 每波次 +11% + 怪物生态速度倍率（拉升怪海冲脸压迫感！）
+    const avgWpm = this.engine.getAverageWpm();
+    const wpmScale = Math.max(0.75, Math.min(1.95, avgWpm / 34));
+    const waveRamp = 1 + (this.wave - 1) * 0.11;
+    const kindSpeed = isElite ? 44 : 52 * arch!.speedMult;
+    const baseSpeed = kindSpeed * wpmScale * waveRamp;
+
+    // 从四周屏幕外随机边缘生成
+    const edge = Math.floor(Math.random() * 4);
+    const margin = 28;
+    let x = 0;
+    let y = 0;
+    if (edge === 0) {
+      x = 60 + Math.random() * Math.max(120, this.width - 120);
+      y = -margin;
+    } else if (edge === 1) {
+      x = this.width + margin;
+      y = 40 + Math.random() * Math.max(100, this.height - 90);
+    } else if (edge === 2) {
+      x = 60 + Math.random() * Math.max(120, this.width - 120);
+      y = this.height + margin;
+    } else {
+      x = -margin;
+      y = 50 + Math.random() * Math.max(80, this.height - 100);
+    }
+
+    const kind: EnemyKind = isElite ? 'elite' : arch!.kind;
+    const dashProfile = isElite ? null : ENEMY_DASH_PROFILES[arch!.kind];
+
+    this.enemies.push({
+      id: this.nextEnemyId++,
+      kind,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius: isElite ? 22 : arch!.radius,
+      word,
+      typedIndex: 0,
+      speed: baseSpeed,
+      knockResist: isElite ? 0.65 : arch!.knockResist,
+      flying: isElite ? false : arch!.flying,
+      xpScale: isElite ? 1.0 : arch!.xpScale,
+      curveAmp: isElite ? 0 : arch!.curveAmp,
+      curveFreq: isElite ? 0 : arch!.curveFreq,
+      dashCooldown: dashProfile
+        ? dashProfile.interval * 0.72 + Math.random() * 0.65
+        : 0,
+      dashActiveTimer: 0,
+      enraged: false,
+      isElite,
+      shieldActive: isElite,
+      weakKey: isElite ? weakestKey : undefined,
+      flashTimer: 0,
+      hitAnimTimer: 0,
+      freezeTimer: 0,
+      burnAccum: 0,
+      scaleX: 1,
+      scaleY: 1,
+      knockX: 0,
+      knockY: 0,
+      animPhase: Math.random() * Math.PI * 2,
+      alive: true,
+    });
+  }
+
+  private getLockedEnemy(): Enemy | null {
+    if (this.lockedEnemyId === null) return null;
+    const found = this.enemies.find(
+      (e) => e.alive && e.id === this.lockedEnemyId
+    );
+    if (!found) {
+      this.lockedEnemyId = null;
+      return null;
+    }
+    return found;
+  }
+
+  /** 每 60 秒一次的特色大潮事件，按顺序轮换不同怪物生态 */
+  private triggerHordeEvent(): void {
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    const mode = this.hordeCycle % 4;
+    this.hordeCycle += 1;
+
+    audioManager.playCrossSlash();
+    if (mode === 0) {
+      // 哥布林与鼠群 360° 环形合围
+      this.juice.spawnShockwave(cx, cy, 260, '#4ade80');
+      this.juice.spawnFloatingText(cx, cy - 66, '🟢 大潮 · 哥布林与鼠群围城!', '#4ade80', 1.4);
+      for (let i = 0; i < 4; i++) {
+        this.spawnEnemy(false);
+      }
+      this.spawnEnemy(false, 'rat');
+      this.spawnEnemy(false, 'rat');
+    } else if (mode === 1) {
+      // 飞行魔眼与暗影蝙蝠高速编队压境
+      this.juice.spawnShockwave(cx, cy, 260, '#c084fc');
+      this.juice.spawnFloatingText(cx, cy - 66, '👁️ 大潮 · 魔眼蝙蝠编队!', '#c084fc', 1.4);
+      for (let i = 0; i < 3; i++) {
+        this.spawnEnemy(false, 'flying_eye');
+        this.spawnEnemy(false, 'bat');
+      }
+    } else {
+      // 双精英 + 重甲军团精锐冲锋
+      if (mode === 2) {
+        this.juice.spawnShockwave(cx, cy, 280, '#f43f5e');
+        this.juice.spawnFloatingText(cx, cy - 66, '⚔️ 大潮 · 精锐双精英突袭!', '#fb7185', 1.42);
+        this.spawnEnemy(true);
+        this.spawnEnemy(true);
+        for (let i = 0; i < 4; i++) {
+          this.spawnEnemy(false);
+        }
+      } else {
+        // 噬人宝箱带着黏胶史莱姆伏击
+        this.juice.spawnShockwave(cx, cy, 280, '#fde047');
+        this.juice.spawnFloatingText(cx, cy - 66, '💰 大潮 · 噬人宝箱伏击!', '#fde047', 1.42);
+        this.spawnEnemy(false, 'mimic');
+        for (let i = 0; i < 4; i++) {
+          this.spawnEnemy(false, 'slime');
+        }
+      }
+    }
+  }
+
+  /** 刷出偶数波次 3 连段巨型暗黑武士 Boss */
+  private spawnBoss(): void {
+    const activeInitials = new Set<string>();
+    for (const e of this.enemies) {
+      if (e.alive) activeInitials.add(e.word[0]);
+    }
+    const weakestKey = this.engine.getWeakestKey();
+    const word =
+      this.engine.nextUniqueWord({
+        focusKey: weakestKey,
+        excludeInitials: activeInitials,
+        minLength: 5,
+        maxLength: 8,
+      }) ??
+      this.engine.nextWord({
+        focusKey: weakestKey,
+        excludeInitials: activeInitials,
+        minLength: 5,
+        maxLength: 8,
+      });
+    const avgWpm = this.engine.getAverageWpm();
+    const wpmScale = Math.max(0.65, Math.min(1.6, avgWpm / 35));
+    const phases = Math.min(5, 2 + Math.floor(this.wave / 2));
+
+    this.enemies.push({
+      id: this.nextEnemyId++,
+      kind: 'elite',
+      x: this.width - 36,
+      y: this.height / 2,
+      vx: 0,
+      vy: 0,
+      radius: 30,
+      word,
+      typedIndex: 0,
+      speed: 24 * wpmScale,
+      knockResist: 0.3,
+      flying: false,
+      xpScale: 1.0,
+      curveAmp: 0,
+      curveFreq: 0,
+      dashCooldown: 0,
+      dashActiveTimer: 0,
+      enraged: false,
+      isElite: true,
+      isBoss: true,
+      bossPhasesRemaining: phases,
+      bossPhasesTotal: phases,
+      shieldActive: true,
+      weakKey: weakestKey,
+      flashTimer: 0,
+      hitAnimTimer: 0,
+      freezeTimer: 0,
+      burnAccum: 0,
+      scaleX: 1,
+      scaleY: 1,
+      knockX: 0,
+      knockY: 0,
+      animPhase: 0,
+      alive: true,
+    });
+  }
+
+  /**
+   * 获取可视战斗区安全内边距（上下 HUD 均已移出画布）：
+   * - 底部单词在怪物头顶，因此底部仅需 radius + 6 即可做到“一露身立刻亮词”
+   * - 顶部留足 radius + 36 容纳头顶单词框
+   */
+  private getArenaBounds(radius: number): {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } {
+    const padX = radius + 18;
+    const padTop = radius + 36;
+    const padBottom = radius + 6;
+    return {
+      minX: padX,
+      maxX: Math.max(padX, this.width - padX),
+      minY: padTop,
+      maxY: Math.max(padTop, this.height - padBottom),
+    };
+  }
+
+  /**
+   * 判断敌人是否可见：
+   * - 未入场前：本体一接触可视区就显示单词并允许索敌，词框由绘制层钳制在边上；
+   * - 一旦入场（或已被锁定）：受空气墙限制且永久保持可视，绝不会因击退丢词。
+   */
+  private isEnemyVisible(e: Enemy): boolean {
+    if (e.hasEnteredArena || e.id === this.lockedEnemyId) {
+      return true;
+    }
+    return (
+      e.x + e.radius > 0 &&
+      e.x - e.radius < this.width &&
+      e.y + e.radius > 0 &&
+      e.y - e.radius < this.height
+    );
+  }
+
+  private findNearestEnemyByInitial(letter: string): Enemy | null {
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    let best: Enemy | null = null;
+    let bestDist = Infinity;
+
+    // 优先只匹配已进入屏幕可视区域内的敌人，避免锁到屏幕外不可见目标
+    for (const e of this.enemies) {
+      if (!e.alive || !this.isEnemyVisible(e)) continue;
+      if (e.word[e.typedIndex] === letter) {
+        const d = Math.hypot(e.x - cx, e.y - cy);
+        if (d < bestDist) {
+          bestDist = d;
+          best = e;
+        }
+      }
+    }
+    return best;
+  }
+
+  /** 是否处于心流子弹时间（心流时停触发：连击 ≥ 8 立即激活！） */
+  private isSlowMoActive(): boolean {
+    const chronoLv = this.skillLevels.get('chrono_freeze') ?? 0;
+    return chronoLv > 0 && this.combo >= 8;
+  }
+
+  /** rAF 主循环 + dt 上限截断 Math.min(dt, 0.05) */
+  private loop = (now: number): void => {
+    if (!this.running) return;
+
+    const dt = Math.min((now - this.lastFrameMs) / 1000, 0.05);
+    this.lastFrameMs = now;
+
+    if (!this.paused && !this.gameOver) {
+      this.update(dt, now);
+    } else if (this.gameOver) {
+      // 阵亡后继续播放主角倒地动画与残余特效
+      this.playerDeathSprite.update(dt);
+      this.juice.update(dt);
+    }
+    this.render();
+
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  private update(dt: number, now: number): void {
+    // 特效、背景呼吸波纹与顿帧计时器始终推进
+    this.juice.update(dt);
+    this.dungeonBg.update(dt, this.combo);
+
+    // 武器卡壳冷却始终推进（不受顿帧卡住）
+    if (this.jamTimer > 0) {
+      this.jamTimer = Math.max(0, this.jamTimer - dt);
+    }
+
+    // 处于 Hitstop 顿帧时暂停世界实体物理与移动，营造重击定格感
+    if (this.juice.isHitstopped()) {
+      return;
+    }
+
+    this.elapsedSec += dt;
+    if (this.elapsedSec >= RUN_DURATION_SEC) {
+      this.finishRun(true);
+      return;
+    }
+
+    const guaranteedStage: WeaponStage =
+      this.elapsedSec >= 170 ? 3 : this.elapsedSec >= 100 ? 2 : this.elapsedSec >= 40 ? 1 : 0;
+    while (this.weaponStage < guaranteedStage) {
+      this.advanceWeaponStage();
+    }
+
+    this.playerSprite.update(dt);
+    if (this.playerAttackTimer > 0) {
+      this.playerAttackTimer = Math.max(0, this.playerAttackTimer - dt);
+      if (this.playerAttackVariant === 1) {
+        this.playerAttackSprite.update(dt);
+      } else {
+        this.playerAttack2Sprite.update(dt);
+      }
+    }
+    if (this.playerHitAnimTimer > 0) {
+      this.playerHitAnimTimer = Math.max(0, this.playerHitAnimTimer - dt);
+      this.playerHitSprite.update(dt);
+    }
+    this.goblinSprite.update(dt);
+    this.skeletonSprite.update(dt);
+    this.flyingEyeSprite.update(dt);
+    this.mushroomSprite.update(dt);
+    this.lightBanditSprite.update(dt);
+    this.heavyBanditSprite.update(dt);
+    this.eliteSprite.update(dt);
+
+    // 更新尸体倒地动画与 2 秒半透明停留消散
+    for (let i = this.corpses.length - 1; i >= 0; i--) {
+      const c = this.corpses[i];
+      if (c.animElapsed < c.animDuration) {
+        c.animElapsed = Math.min(c.animDuration, c.animElapsed + dt);
+      } else {
+        c.lingerRemaining -= dt;
+        if (c.lingerRemaining <= 0) {
+          this.corpses.splice(i, 1);
+        }
+      }
+    }
+
+    if (this.playerInvulnTimer > 0) {
+      this.playerInvulnTimer = Math.max(0, this.playerInvulnTimer - dt);
+    }
+    if (this.empCooldown > 0) {
+      this.empCooldown = Math.max(0, this.empCooldown - dt);
+    }
+
+    // 玩家挤压拉伸与后坐力回弹
+    this.playerScaleX += (1 - this.playerScaleX) * Math.min(1, dt * 16);
+    this.playerScaleY += (1 - this.playerScaleY) * Math.min(1, dt * 16);
+    this.playerRecoil *= Math.pow(0.01, dt);
+
+    // 波次推进；最后一波固定为 3 分钟处的终局 Boss
+    if (this.elapsedSec >= this.nextWaveSec && this.elapsedSec < FINAL_BOSS_SEC) {
+      this.wave += 1;
+      this.nextWaveSec += 30;
+      const cx = this.width / 2;
+      const cy = this.height / 2;
+      audioManager.playSynergyUnlock();
+      this.juice.spawnShockwave(cx, cy, 220, '#38bdf8');
+      this.juice.spawnFloatingText(
+        cx,
+        cy - 64,
+        `⚔️ WAVE ${this.wave} · 魔潮加速!`,
+        '#38bdf8',
+        1.3
+      );
+      this.emitHud(true);
+    }
+
+    if (!this.finalBossSpawned && this.elapsedSec >= FINAL_BOSS_SEC) {
+      this.finalBossSpawned = true;
+      this.wave = 6;
+      this.spawnBoss();
+      audioManager.playCrossSlash();
+      this.juice.spawnShockwave(
+        this.width / 2,
+        this.height / 2,
+        300,
+        '#f43f5e'
+      );
+      this.juice.spawnFloatingText(
+        this.width / 2,
+        this.height / 2 - 68,
+        '⚠️ 终局 · 暗黑武士 BOSS 降临!',
+        '#fb7185',
+        1.42
+      );
+      this.emitHud(true);
+    }
+
+    // 每 60 秒触发一次特色大潮事件，轮换地面、飞行、精锐与宝箱伏击
+    if (this.elapsedSec >= this.nextHordeSec) {
+      this.nextHordeSec += 60;
+      this.triggerHordeEvent();
+    }
+
+    // 心流子弹时间减速倍率（心流时停驱动，保持稳健盲打心流）
+    const chronoLv = this.skillLevels.get('chrono_freeze') ?? 0;
+    const slowMo = this.isSlowMoActive();
+    let enemyTimeScale = 1;
+    if (slowMo) {
+      const slowPct = 0.18 + chronoLv * 0.06;
+      enemyTimeScale = Math.max(0.55, 1 - slowPct);
+    }
+
+    // 刷怪计时：幸存者高密度怪海，同屏上限随时间拉升至 8~20 只！
+    const unlockedCount = this.engine.getUnlockedLetters().length;
+    const maxEnemies = Math.min(
+      Math.max(unlockedCount, 8),
+      Math.min(20, 8 + Math.floor(this.elapsedSec / 15))
+    );
+    this.spawnTimer -= dt;
+    if (this.spawnTimer <= 0 && this.enemies.length < maxEnemies) {
+      this.spawnEnemy(false);
+      const avgWpm = this.engine.getAverageWpm();
+      const wpmFactor = Math.max(0.7, Math.min(1.5, avgWpm / 35));
+      this.spawnTimer = Math.max(0.42, (1.45 - this.elapsedSec * 0.007) / wpmFactor);
+    }
+
+    // 战场互动机关刷新：每 14~20s 交替刷炸药罐/寒冰图腾；定期刷逃跑黄金宝箱
+    this.propSpawnTimer -= dt;
+    if (this.propSpawnTimer <= 0 && this.props.filter((p) => p.kind !== 'chest_mimic').length < 2) {
+      this.spawnArenaProp(this.propNextIsBarrel ? 'barrel' : 'frost_totem');
+      this.propNextIsBarrel = !this.propNextIsBarrel;
+      this.propSpawnTimer = 14 + Math.random() * 6;
+    }
+    this.mimicSpawnTimer -= dt;
+    if (this.mimicSpawnTimer <= 0 && !this.props.some((p) => p.kind === 'chest_mimic')) {
+      this.spawnArenaProp('chest_mimic');
+      this.mimicSpawnTimer = 34;
+    }
+
+    // 更新互动机关位移与倒计时
+    for (let i = this.props.length - 1; i >= 0; i--) {
+      const p = this.props[i];
+      if (!p.alive) {
+        this.props.splice(i, 1);
+        continue;
+      }
+      if (p.flashTimer > 0) p.flashTimer = Math.max(0, p.flashTimer - dt);
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      const escaped =
+        p.kind === 'chest_mimic' && (p.x < 16 || p.x > this.width - 16);
+      if (p.life <= 0 || escaped) {
+        p.alive = false;
+        if (this.lockedPropId === p.id) this.lockedPropId = null;
+        if (escaped) {
+          this.juice.spawnFloatingText(
+            Math.max(70, Math.min(this.width - 70, p.x)),
+            p.y - 20,
+            '宝箱溜走了...',
+            '#94a3b8',
+            0.95
+          );
+        }
+        this.props.splice(i, 1);
+      }
+    }
+
+    // 定期刷出薄弱键精英怪
+    this.eliteSpawnTimer -= dt;
+    if (this.eliteSpawnTimer <= 0) {
+      this.spawnEnemy(true);
+      this.eliteSpawnTimer = Math.max(9, 15 - this.elapsedSec * 0.03);
+    }
+
+    // 更新斩击残影、电弧激光与寒冰地刺特效
+    for (let i = this.crossSlashes.length - 1; i >= 0; i--) {
+      this.crossSlashes[i].life -= dt;
+      if (this.crossSlashes[i].life <= 0) {
+        this.crossSlashes.splice(i, 1);
+      }
+    }
+    for (let i = this.laserBeams.length - 1; i >= 0; i--) {
+      this.laserBeams[i].life -= dt;
+      if (this.laserBeams[i].life <= 0) {
+        this.laserBeams.splice(i, 1);
+      }
+    }
+    for (let i = this.iceSpikes.length - 1; i >= 0; i--) {
+      this.iceSpikes[i].life -= dt;
+      if (this.iceSpikes[i].life <= 0) {
+        this.iceSpikes.splice(i, 1);
+      }
+    }
+
+    // 更新焦土泥潭（高减速控场 + 金色融合【极寒冻土】消失瞬间爆开寒冰环冻结周围敌群！零秒杀）
+    const pyreLv = this.skillLevels.get('corpse_pyre') ?? 0;
+    const hasArctic = this.activeFusions.has('arctic_permafrost');
+
+    for (let i = this.fireZones.length - 1; i >= 0; i--) {
+      const fz = this.fireZones[i];
+      fz.life -= dt;
+      if (fz.life <= 0) {
+        if (fz.canChain) {
+          // 极寒冻土结束瞬间自动爆开寒冰环冻结周围敌群！
+          this.triggerFrostNova(fz.x, fz.y, fz.radius * 1.15, 1.35);
+        }
+        this.fireZones.splice(i, 1);
+      }
+    }
+
+    // 更新引力黑洞漩涡（持续牵引附近敌人向中心聚拢，结束瞬间向外震退控场！零秒杀）
+    for (let i = this.gravityWells.length - 1; i >= 0; i--) {
+      const gw = this.gravityWells[i];
+      gw.life -= dt;
+      for (const e of this.enemies) {
+        if (!e.alive || !this.isEnemyVisible(e)) continue;
+        const dx = gw.x - e.x;
+        const dy = gw.y - e.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 10 && d <= gw.radius) {
+          const pull = (e.isElite ? 70 : 165) * dt;
+          e.x += (dx / d) * pull;
+          e.y += (dy / d) * pull;
+        }
+      }
+      if (gw.life <= 0) {
+        const blastR = gw.radius * 1.15;
+        this.juice.spawnShockwave(gw.x, gw.y, blastR, gw.supernova ? '#22d3ee' : '#a78bfa');
+        for (const e of this.enemies) {
+          if (!e.alive || !this.isEnemyVisible(e)) continue;
+          const d = Math.hypot(e.x - gw.x, e.y - gw.y);
+          if (d <= blastR) {
+            this.applyKnockback(e, (e.x - gw.x) / (d || 1), (e.y - gw.y) / (d || 1), 240);
+            if (gw.supernova) {
+              this.applyFreeze(e, 0.65);
+            }
+          }
+        }
+        this.gravityWells.splice(i, 1);
+      }
+    }
+
+    // 更新护体圣环 & 金色融合【绝对剑域】（绕主角高速旋转纯弹飞近身敌人，零秒杀！）
+    const orbitInfo = this.getHolyOrbitConfig();
+    if (orbitInfo.count > 0) {
+      this.holyOrbitAngle += dt * orbitInfo.speed;
+      for (const [eid, cd] of this.holyOrbitHitCooldown.entries()) {
+        if (cd <= dt) this.holyOrbitHitCooldown.delete(eid);
+        else this.holyOrbitHitCooldown.set(eid, cd - dt);
+      }
+      const cx0 = this.width / 2;
+      const cy0 = this.height / 2;
+      for (let i = 0; i < orbitInfo.count; i++) {
+        const ang = this.holyOrbitAngle + (i * Math.PI * 2) / orbitInfo.count;
+        const ox = cx0 + Math.cos(ang) * orbitInfo.radius;
+        const oy = cy0 + Math.sin(ang) * orbitInfo.radius;
+        for (const e of this.enemies) {
+          if (!e.alive || !this.isEnemyVisible(e)) continue;
+          if (this.holyOrbitHitCooldown.has(e.id)) continue;
+          if (Math.hypot(e.x - ox, e.y - oy) <= e.radius + 20) {
+            this.holyOrbitHitCooldown.set(e.id, 0.45);
+            const dx = e.x - cx0;
+            const dy = e.y - cy0;
+            const d = Math.hypot(dx, dy) || 1;
+            audioManager.playOrbitHit();
+            this.applyKnockback(e, dx / d, dy / d, orbitInfo.knockForce);
+            if (orbitInfo.freezeSec > 0) this.applyFreeze(e, orbitInfo.freezeSec);
+            e.flashTimer = 0.04;
+            this.juice.triggerLightHit(
+              e.x,
+              e.y,
+              dx / d,
+              dy / d,
+              orbitInfo.isIce ? '#7dd3fc' : '#fde047'
+            );
+          }
+        }
+      }
+    }
+
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+
+    // 更新子弹
+    this.bulletPool.forEachActive((b) => {
+      b.life -= dt;
+      if (b.life <= 0) {
+        b.active = false;
+        return;
+      }
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+    });
+
+    // 更新敌人
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (!e.alive) {
+        this.enemies.splice(i, 1);
+        continue;
+      }
+
+      e.animPhase += dt * 6;
+      if (e.flashTimer > 0) e.flashTimer = Math.max(0, e.flashTimer - dt);
+      if (e.hitAnimTimer > 0) e.hitAnimTimer = Math.max(0, e.hitAnimTimer - dt);
+      if ((e.freezeImmuneTimer ?? 0) > 0) {
+        e.freezeImmuneTimer = Math.max(0, (e.freezeImmuneTimer ?? 0) - dt);
+      }
+      if (e.freezeTimer > 0) {
+        e.freezeTimer = Math.max(0, e.freezeTimer - dt);
+        // 解冻瞬间进入 1.8s 冰冻免疫期，保证怪能顶着冰系武器冲过来！
+        if (e.freezeTimer === 0) {
+          e.freezeImmuneTimer = 1.8;
+        }
+      }
+      e.scaleX += (1 - e.scaleX) * Math.min(1, dt * 14);
+      e.scaleY += (1 - e.scaleY) * Math.min(1, dt * 14);
+
+      const dx = cx - e.x;
+      const dy = cy - e.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const nx = dx / dist;
+      const ny = dy / dist;
+
+      // 冲刺型敌人：盗贼突进 / 史莱姆弹跳 / 鼠群短冲 / 宝箱怪扑咬
+      const dashProfile = ENEMY_DASH_PROFILES[e.kind];
+      if (dashProfile && e.freezeTimer <= 0 && e.hasEnteredArena) {
+        if (e.dashActiveTimer > 0) {
+          e.dashActiveTimer = Math.max(0, e.dashActiveTimer - dt);
+        } else if (e.dashCooldown > 0) {
+          e.dashCooldown -= dt;
+          if (e.dashCooldown <= 0) {
+            e.dashActiveTimer = dashProfile.duration;
+            e.dashCooldown = dashProfile.interval + Math.random() * 0.5;
+          }
+        }
+      }
+
+      // 计算冰冻、狂暴、冲刺与焦土泥潭高减速
+      let localScale = enemyTimeScale;
+      if (e.freezeTimer > 0) {
+        localScale = e.isElite ? 0.42 : 0;
+      } else {
+        if (e.dashActiveTimer > 0 && dashProfile) {
+          localScale *= dashProfile.speedMult;
+        }
+        if (e.enraged) {
+          localScale *= 1.3;
+        }
+      }
+
+      // 焦土泥潭强力减速判定（空中单位飞行魔眼免疫地面泥潭，零自动灼烧秒杀！）
+      if (!e.flying) {
+        for (const fz of this.fireZones) {
+          if (Math.hypot(e.x - fz.x, e.y - fz.y) <= fz.radius) {
+            const slowMult = hasArctic
+              ? 0.35
+              : Math.max(0.38, 1 - (0.45 + pyreLv * 0.08));
+            localScale *= slowMult;
+            break;
+          }
+        }
+      }
+
+      // 飞行魔眼 S 形正弦侧翼绕行轨迹
+      let swayX = 0;
+      let swayY = 0;
+      if (e.curveAmp > 0 && e.freezeTimer <= 0 && dist > 60) {
+        const sway = Math.sin(e.animPhase * (e.curveFreq / 6)) * e.curveAmp * localScale;
+        swayX = -ny * sway;
+        swayY = nx * sway;
+      }
+
+      e.vx = nx * e.speed * localScale + swayX + e.knockX;
+      e.vy = ny * e.speed * localScale + swayY + e.knockY;
+      e.x += e.vx * dt;
+      e.y += e.vy * dt;
+
+      // 入场检测与空气墙限制：怪物一旦完整入场，击退撞到边缘即停在边界内，绝不飞出屏幕丢词
+      const bounds = this.getArenaBounds(e.radius);
+      if (
+        !e.hasEnteredArena &&
+        e.x >= bounds.minX &&
+        e.x <= bounds.maxX &&
+        e.y >= bounds.minY &&
+        e.y <= bounds.maxY
+      ) {
+        e.hasEnteredArena = true;
+      }
+      if (e.hasEnteredArena) {
+        if (e.x < bounds.minX) {
+          e.x = bounds.minX;
+          if (e.knockX < 0) e.knockX = 0;
+        } else if (e.x > bounds.maxX) {
+          e.x = bounds.maxX;
+          if (e.knockX > 0) e.knockX = 0;
+        }
+        if (e.y < bounds.minY) {
+          e.y = bounds.minY;
+          if (e.knockY < 0) e.knockY = 0;
+        } else if (e.y > bounds.maxY) {
+          e.y = bounds.maxY;
+          if (e.knockY > 0) e.knockY = 0;
+        }
+      }
+
+      // 击退衰减
+      const knockDecay = Math.pow(0.002, dt);
+      e.knockX *= knockDecay;
+      e.knockY *= knockDecay;
+
+      // 碰撞检测（撞到中心玩家）
+      if (dist < e.radius + 18) {
+        const hitKind = e.kind;
+        e.alive = false;
+        if (this.lockedEnemyId === e.id) this.lockedEnemyId = null;
+        this.onPlayerHit(nx, ny, hitKind);
+        this.enemies.splice(i, 1);
+      }
+    }
+
+    // 更新经验球：掉落散开 0.24s 后全图无视距离自动吸附
+    const xpMultiplier = slowMo ? 1 + chronoLv * 0.1 : 1;
+
+    for (let i = this.xpOrbs.length - 1; i >= 0; i--) {
+      const orb = this.xpOrbs[i];
+      orb.age += dt;
+      const dx = cx - orb.x;
+      const dy = cy - orb.y;
+      const dist = Math.hypot(dx, dy) || 1;
+
+      if (orb.age >= 0.24) {
+        const pullSpeed = Math.min(920, 500 + (orb.age - 0.24) * 280);
+        orb.vx = (dx / dist) * pullSpeed;
+        orb.vy = (dy / dist) * pullSpeed;
+      } else {
+        orb.vx *= Math.pow(0.08, dt);
+        orb.vy *= Math.pow(0.08, dt);
+      }
+
+      orb.x += orb.vx * dt;
+      orb.y += orb.vy * dt;
+
+      if (dist < 24) {
+        audioManager.playCoinPickup();
+        this.xp += Math.round(orb.value * xpMultiplier);
+        this.xpOrbs.splice(i, 1);
+        this.checkLevelUp();
+      }
+    }
+
+    if (now - this.lastHudEmitMs >= 100) {
+      this.emitHud(false);
+      this.lastHudEmitMs = now;
+    }
+  }
+
+  private onPlayerHit(nx: number, ny: number, hitKind?: EnemyKind): void {
+    if (this.playerInvulnTimer > 0) return;
+
+    this.playerHp -= 1;
+    this.playerInvulnTimer = 0.7;
+    this.playerHitAnimTimer = 0.28;
+    this.playerHitSprite.reset();
+    this.combo = 0;
+    this.killStreak = 0;
+    this.loseFlow(10);
+
+    // 毒菇怪撞到主角附带短暂孢子干扰卡壳
+    if (hitKind === 'mushroom') {
+      this.jamTimer = Math.max(this.jamTimer, 0.25);
+    }
+
+    audioManager.playPlayerHurt();
+    this.juice.addDirectionalShake(nx, ny, 12);
+    this.juice.spawnShockwave(this.width / 2, this.height / 2, 110, '#f43f5e');
+    this.juice.spawnFloatingText(
+      this.width / 2,
+      this.height / 2 - 36,
+      '-1 HP',
+      '#f43f5e',
+      1.3
+    );
+
+    // 圣盾骑士被动「霜盾反震」：受伤且存活时自动释放免费寒冰新星冻结周围敌人 2.0s！
+    if (this.playerHp > 0 && this.currentHero.id === 'knight') {
+      const cx = this.width / 2;
+      const cy = this.height / 2;
+      audioManager.playFrostNova(false);
+      this.juice.spawnShockwave(cx, cy, 195, '#7dd3fc');
+      this.juice.spawnFloatingText(cx, cy - 60, '🛡️ 霜盾反震!', '#7dd3fc', 1.25);
+      for (const other of this.enemies) {
+        if (!other.alive || !this.isEnemyVisible(other)) continue;
+        const dx = other.x - cx;
+        const dy = other.y - cy;
+        const d = Math.hypot(dx, dy);
+        if (d <= 195) {
+          this.applyFreeze(other, 2.0);
+          this.applyKnockback(other, dx / (d || 1), dy / (d || 1), 280);
+        }
+      }
+    }
+
+    // 天赋「心流时停」：受伤且存活时自动触发全屏时空静止保命！
+    const chronoLv = this.skillLevels.get('chrono_freeze') ?? 0;
+    if (this.playerHp > 0 && chronoLv > 0) {
+      this.triggerChronoFreeze(2.2 + chronoLv * 0.4, '⏳ 危急时停!');
+    }
+
+    if (this.playerHp <= 0) {
+      this.finishRun(false);
+    } else {
+      this.emitHud(true);
+    }
+  }
+
+  private checkLevelUp(): void {
+    while (this.xp >= this.xpToNext) {
+      this.xp -= this.xpToNext;
+      this.level += 1;
+      // 针对高速盲打标定的经验曲线：LV.1→2 需 130 XP，后续每级 ×1.55 + 65
+      this.xpToNext = Math.round(this.xpToNext * 1.55 + 65);
+      audioManager.playLevelUp();
+      this.applyAutoLevelReward();
+      this.emitHud(true);
+    }
+  }
+
+  private finishRun(victory: boolean): void {
+    if (this.gameOver) return;
+    this.gameOver = true;
+    chiptuneBgm.stop();
+    if (!victory) {
+      this.playerDeathSprite.reset();
+    }
+    this.emitHud(true);
+
+    // 生成战后盲打诊断报告（找出延迟最高/错误最多的罪魁祸首）
+    const culprits: RunKeyDiagnosis[] = [];
+    for (const [letter, b] of this.runLetterStats.entries()) {
+      const total = b.hits + b.misses;
+      if (total === 0) continue;
+      const avgLatencyMs =
+        b.latencyCount > 0
+          ? Math.round(b.latencySum / b.latencyCount)
+          : Math.round(this.engine.getKeyStat(letter).emaLatency);
+      const errorRate = b.misses / total;
+      // 综合风险分：错误次数权重大，其次是超出目标速度的延迟
+      const latencyPenalty = Math.max(
+        0,
+        (avgLatencyMs - this.engine.getTargetLatencyMs()) / 120
+      );
+      const riskScore = Number((b.misses * 3 + errorRate * 4 + latencyPenalty).toFixed(2));
+      culprits.push({
+        letter,
+        hits: b.hits,
+        misses: b.misses,
+        avgLatencyMs,
+        errorRate,
+        riskScore,
+      });
+    }
+
+    culprits.sort((a, b) => b.riskScore - a.riskScore);
+    const recommendedFocusKey =
+      culprits[0]?.letter ?? this.engine.getWeakestKey();
+
+    const totalKeystrokes = this.runHits + this.runMisses;
+    const elapsedMin = Math.max(this.elapsedSec / 60, 0.05);
+    const report: GameOverReport = {
+      victory,
+      survivedSec: Math.round(this.elapsedSec),
+      kills: this.kills,
+      eliteKills: this.eliteKills,
+      level: this.level,
+      weaponStage: this.weaponStage,
+      wpm: Math.round(this.runHits / 5 / elapsedMin),
+      accuracy:
+        totalKeystrokes > 0
+          ? Math.round((this.runHits / totalKeystrokes) * 100)
+          : 100,
+      maxCombo: this.maxCombo,
+      totalKeystrokes,
+      culprits: culprits.slice(0, 4),
+      recommendedFocusKey,
+    };
+
+    this.callbacks.onGameOver(report);
+  }
+
+  private emitHud(force: boolean): void {
+    if (!force && !this.running) return;
+    const empLv = this.skillLevels.get('emp_blast') ?? 0;
+    let empTotal = Math.max(7, 13.5 - empLv * 2);
+    if (this.activeFusions.has('the_world')) empTotal *= 0.7;
+
+    const totalKs = this.runHits + this.runMisses;
+    const elapsedMin = Math.max(this.elapsedSec / 60, 0.05);
+
+    const bossActive = this.enemies.some((e) => e.alive && e.isBoss);
+    chiptuneBgm.setCombatState(this.combo, bossActive);
+
+    this.callbacks.onHudUpdate({
+      heroId: this.currentHero.id,
+      heroName: this.currentHero.name,
+      hp: Math.max(0, this.playerHp),
+      maxHp: this.playerMaxHp,
+      level: this.level,
+      wave: this.wave,
+      bossActive,
+      xp: this.xp,
+      xpToNext: this.xpToNext,
+      kills: this.kills,
+      killStreak: this.killStreak,
+      combo: this.combo,
+      maxCombo: this.maxCombo,
+      wpm:
+        this.runHits >= 5
+          ? Math.round(this.runHits / 5 / elapsedMin)
+          : this.engine.getAverageWpm(),
+      accuracy: totalKs > 0 ? Math.round((this.runHits / totalKs) * 100) : 100,
+      elapsedSec: Math.floor(this.elapsedSec),
+      timeLeft: Math.max(0, Math.ceil(RUN_DURATION_SEC - this.elapsedSec)),
+      jamRemaining: this.jamTimer,
+      empUnlocked: empLv > 0,
+      empCooldownRatio: empLv > 0 ? Math.min(1, this.empCooldown / empTotal) : 0,
+      slowMoActive: this.isSlowMoActive(),
+      weakestKey: this.engine.getWeakestKey(),
+      flow: this.flow,
+      flowTarget: this.flowTarget,
+      weaponStage: this.weaponStage,
+      weapons: [...this.weapons],
+      activeWeaponIndex: this.activeWeaponIndex,
+      paused: this.paused,
+      gameOver: this.gameOver,
+    });
+  }
+
+  // ==================== Canvas 2D 渲染管线 ====================
+
+  private render(): void {
+    const ctx = this.ctx;
+    ctx.imageSmoothingEnabled = false;
+
+    // 1. 0x72 像素地牢瓦片背景（原汁原味呈现，不压暗）
+    const cam = this.juice.getCameraOffset();
+    ctx.save();
+    ctx.translate(cam.x, cam.y);
+
+    this.dungeonBg.draw(ctx, this.width, this.height, this.combo);
+    // 地面层：像素溅射残痕 + 业火灼烧池 + 2 秒半透明尸体残留（压在活怪与单词框下方）
+    this.juice.renderGroundDecals(ctx);
+    this.drawFireZones(ctx);
+    this.drawGravityWells(ctx);
+    this.drawCorpses(ctx);
+
+    this.drawXpOrbs(ctx);
+    this.drawProps(ctx);
+    this.drawIceSpikes(ctx);
+    this.drawBullets(ctx);
+    this.drawLaserBeams(ctx);
+    this.drawPlayer(ctx);
+    this.drawHolyOrbit(ctx);
+    this.drawEnemies(ctx);
+    this.juice.render(ctx);
+    this.drawCrossSlashes(ctx);
+
+    // 单词框放在最上层，保证绝不被粒子或敌人遮挡
+    this.drawEnemyWordTags(ctx);
+
+    ctx.restore();
+
+    // 精准暴击子弹时间微蓝晕影
+    if (this.isSlowMoActive()) {
+      ctx.save();
+      const grad = ctx.createRadialGradient(
+        this.width / 2,
+        this.height / 2,
+        this.height * 0.28,
+        this.width / 2,
+        this.height / 2,
+        this.width * 0.65
+      );
+      grad.addColorStop(0, 'rgba(56, 189, 248, 0)');
+      grad.addColorStop(1, 'rgba(56, 189, 248, 0.16)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, this.width, this.height);
+      ctx.restore();
+    }
+  }
+
+  /** 计算当前环绕护体配置（护体圣环 + 金色融合【绝对剑域】纯控场弹飞） */
+  private getHolyOrbitConfig(): {
+    count: number;
+    radius: number;
+    speed: number;
+    freezeSec: number;
+    knockForce: number;
+    isIce: boolean;
+  } {
+    const orbitLv = this.skillLevels.get('holy_orbit') ?? 0;
+    const hasBladeDomain = this.activeFusions.has('absolute_blade_domain');
+    if (orbitLv <= 0 && !hasBladeDomain) {
+      return { count: 0, radius: 82, speed: 2.9, freezeSec: 0, knockForce: 155, isIce: false };
+    }
+    const count = hasBladeDomain ? 5 : orbitLv === 3 ? 4 : orbitLv;
+    return {
+      count,
+      radius: hasBladeDomain ? 96 : 82,
+      speed: hasBladeDomain ? 3.8 : 2.9,
+      freezeSec: hasBladeDomain ? 0.55 : 0,
+      knockForce: hasBladeDomain ? 205 : 160,
+      isIce: hasBladeDomain,
+    };
+  }
+
+  /** 渲染引力黑洞漩涡（使用真实 fx_ring.png 紫色双层脉动漩涡贴图） */
+  private drawGravityWells(ctx: CanvasRenderingContext2D): void {
+    if (this.gravityWells.length === 0) return;
+    if (!this.fxRingImg.complete || this.fxRingImg.naturalWidth === 0) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.imageSmoothingEnabled = false;
+    for (const gw of this.gravityWells) {
+      const alpha = Math.min(1, gw.life / 0.5);
+      const pulse = 0.86 + Math.sin(this.elapsedSec * 12 + gw.x) * 0.14;
+      const outerSize = Math.round(gw.radius * 1.9 * pulse);
+      const innerSize = Math.round(gw.radius * 0.9 * (1.1 - pulse * 0.25));
+
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.72;
+      ctx.filter = gw.supernova
+        ? 'sepia(1) saturate(5) hue-rotate(250deg) brightness(1.15)'
+        : 'sepia(1) saturate(4.5) hue-rotate(225deg) brightness(1.1)';
+      ctx.drawImage(
+        this.fxRingImg,
+        Math.round(gw.x - outerSize / 2),
+        Math.round(gw.y - outerSize / 2),
+        outerSize,
+        outerSize
+      );
+      ctx.globalAlpha = alpha * 0.9;
+      ctx.drawImage(
+        this.fxRingImg,
+        Math.round(gw.x - innerSize / 2),
+        Math.round(gw.y - innerSize / 2),
+        innerSize,
+        innerSize
+      );
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  /** 渲染绕身护体圣典 / 永冻星环（使用真实 wpn_bible.png 或 fx_ice_block.png） */
+  private drawHolyOrbit(ctx: CanvasRenderingContext2D): void {
+    const cfg = this.getHolyOrbitConfig();
+    if (cfg.count <= 0) return;
+    const img = cfg.isIce ? this.fxIceBlockImg : this.wpnBibleImg;
+    if (!img.complete || img.naturalWidth === 0) return;
+
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    for (let i = 0; i < cfg.count; i++) {
+      const ang = this.holyOrbitAngle + (i * Math.PI * 2) / cfg.count;
+      const x = Math.round(cx + Math.cos(ang) * cfg.radius);
+      const y = Math.round(cy + Math.sin(ang) * cfg.radius);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(ang + Math.PI / 2);
+      const sz = cfg.isIce ? 26 : 28;
+      ctx.drawImage(img, -sz / 2, -sz / 2, sz, sz);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  /** 渲染焦土泥潭 / 极寒冻土带（真实 fx_fire.png 像素火焰，激活极寒冻土时转为冰蓝霜火色泽） */
+  private drawFireZones(ctx: CanvasRenderingContext2D): void {
+    if (this.fireZones.length === 0) return;
+    const fireReady = this.fxFireImg.complete && this.fxFireImg.naturalWidth > 0;
+    if (!fireReady) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.imageSmoothingEnabled = false;
+    for (const fz of this.fireZones) {
+      const alpha = Math.min(1, fz.life / 0.7);
+      ctx.save();
+      if (fz.canChain) {
+        // 极寒冻土：冰蓝霜火视觉
+        ctx.filter = 'hue-rotate(175deg) saturate(2.2) brightness(1.15)';
+      }
+      const centerFlicker = 0.92 + Math.sin(this.elapsedSec * 14 + fz.x) * 0.12;
+      const centerSize = Math.round(fz.radius * 1.1 * centerFlicker);
+      ctx.globalAlpha = alpha * 0.68;
+      ctx.drawImage(
+        this.fxFireImg,
+        Math.round(fz.x - centerSize / 2),
+        Math.round(fz.y - centerSize * 0.62),
+        centerSize,
+        centerSize
+      );
+
+      const outerCount = 5;
+      for (let k = 0; k < outerCount; k++) {
+        const ang = (k * Math.PI * 2) / outerCount + this.elapsedSec * 0.8 + fz.y * 0.01;
+        const dist = fz.radius * 0.56;
+        const fx = fz.x + Math.cos(ang) * dist;
+        const fy = fz.y + Math.sin(ang) * dist;
+        const flick = 0.84 + Math.sin(this.elapsedSec * 16 + k * 2.1 + fz.x) * 0.18;
+        const sz = Math.round(fz.radius * 0.65 * flick);
+        ctx.globalAlpha = alpha * 0.5;
+        ctx.drawImage(
+          this.fxFireImg,
+          Math.round(fx - sz / 2),
+          Math.round(fy - sz * 0.62),
+          sz,
+          sz
+        );
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  /** 渲染 ⚔️ 剑气 6 层终极质变：万剑归宗全屏十字居合斩（使用 fx_whip_slash.png 真实像素斩击） */
+  private drawCrossSlashes(ctx: CanvasRenderingContext2D): void {
+    if (this.crossSlashes.length === 0) return;
+    if (!this.fxSlashImg.complete || this.fxSlashImg.naturalWidth === 0) return;
+
+    const diag = Math.hypot(this.width, this.height) * 1.05;
+    const diagAngle = Math.atan2(this.height, this.width);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.imageSmoothingEnabled = false;
+    for (const cs of this.crossSlashes) {
+      const progress = Math.max(0, Math.min(1, 1 - cs.life / cs.maxLife));
+      const alpha = Math.max(0, cs.life / cs.maxLife);
+      const slashH = Math.round(110 + progress * 90);
+      const angles = [diagAngle, -diagAngle];
+
+      for (const ang of angles) {
+        ctx.save();
+        ctx.translate(cs.x, cs.y);
+        ctx.rotate(ang);
+        ctx.globalAlpha = Math.min(1, alpha * 1.15);
+        ctx.filter = 'sepia(1) saturate(4) hue-rotate(165deg) brightness(1.3)';
+        ctx.drawImage(this.fxSlashImg, -diag / 2, -slashH / 2, diag, slashH);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+
+  /** 渲染怪物死亡倒地序列帧 + 2 秒半透明战场残留尸体 */
+  private drawCorpses(ctx: CanvasRenderingContext2D): void {
+    for (const c of this.corpses) {
+      const deathAnim = this.getEnemyDeathAnimator(c.kind);
+
+      const totalFrames = deathAnim.getFrameCount();
+      const progress = Math.min(1, c.animElapsed / Math.max(0.01, c.animDuration));
+      const frameIdx =
+        progress >= 1
+          ? totalFrames - 1
+          : Math.min(totalFrames - 1, Math.floor(progress * totalFrames));
+
+      // 播完倒地后半透明停留 2 秒，最后 0.6 秒平滑渐隐
+      let alpha = 0.92;
+      if (progress >= 1) {
+        const fadeRatio = Math.min(1, c.lingerRemaining / 0.6);
+        alpha = 0.58 * fadeRatio;
+      }
+
+      const drawSize = this.getEnemyDrawSize(c.kind, c.isElite, false);
+      deathAnim.drawFrame(
+        ctx,
+        frameIdx,
+        c.x,
+        c.y + (c.isElite ? -4 : c.kind === 'slime' ? 2 : -2),
+        drawSize,
+        drawSize,
+        c.flipX,
+        alpha,
+        false
+      );
+    }
+  }
+
+  private drawPlayer(ctx: CanvasRenderingContext2D): void {
+    const cx = this.width / 2 - Math.cos(this.playerAimAngle) * this.playerRecoil;
+    const cy = this.height / 2 - Math.sin(this.playerAimAngle) * this.playerRecoil;
+    const jammed = this.jamTimer > 0;
+    const hurtFlash =
+      this.playerInvulnTimer > 0 && Math.floor(this.playerInvulnTimer * 20) % 2 === 0;
+
+    // 锁定准星连线
+    const locked = this.getLockedEnemy();
+    if (locked) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
+      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(locked.x, locked.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(Math.round(cx), Math.round(cy));
+    ctx.scale(this.playerScaleX, this.playerScaleY);
+
+    const activePlayerAnim = this.gameOver
+      ? this.playerDeathSprite
+      : this.playerHitAnimTimer > 0
+      ? this.playerHitSprite
+      : this.playerAttackTimer > 0
+      ? this.playerAttackVariant === 1
+        ? this.playerAttackSprite
+        : this.playerAttack2Sprite
+      : this.playerSprite;
+
+    const hero = this.currentHero;
+    const heroFlip = hero.defaultFacingLeft
+      ? !this.playerFacingLeft
+      : this.playerFacingLeft;
+
+    activePlayerAnim.draw(
+      ctx,
+      0,
+      hero.offsetY,
+      hero.drawWidth,
+      hero.drawHeight,
+      heroFlip,
+      (c) => {
+        // 占位矢量（PNG 加载失败时自动回退）
+        c.fillStyle = jammed ? '#f43f5e' : hurtFlash ? '#ffffff' : hero.swordColor;
+        c.fillRect(-12, -12, 24, 24);
+        c.fillStyle = '#0f172a';
+        c.fillRect(-8, -8, 16, 16);
+        c.fillStyle = jammed ? '#fb7185' : '#e0f2fe';
+        c.fillRect(-4, -4, 8, 8);
+      },
+      hurtFlash
+    );
+
+    // 卡壳红色警示圈
+    if (jammed) {
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /** 渲染战场互动机关（炸药罐 / 寒冰图腾 / 逃跑黄金宝箱） */
+  private drawProps(ctx: CanvasRenderingContext2D): void {
+    if (this.props.length === 0) return;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+
+    for (const p of this.props) {
+      if (!p.alive) continue;
+      const isLocked = p.id === this.lockedPropId;
+      const bob = Math.sin(this.elapsedSec * 5 + p.id) * 3;
+      const x = Math.round(p.x);
+      const y = Math.round(p.y + bob);
+      const accent =
+        p.kind === 'barrel'
+          ? '#fb923c'
+          : p.kind === 'frost_totem'
+          ? '#7dd3fc'
+          : '#fde047';
+
+      // 呼吸光环底座
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.globalAlpha = isLocked ? 0.95 : 0.55;
+      ctx.lineWidth = isLocked ? 2.4 : 1.6;
+      ctx.beginPath();
+      ctx.arc(x, y, p.radius + 5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 绘制真实 0x72 像素机关贴图（32×32）
+      const img =
+        p.kind === 'barrel'
+          ? this.propBarrelImg
+          : p.kind === 'frost_totem'
+          ? this.propTotemImg
+          : this.propChestImg;
+      if (img.complete && img.naturalWidth > 0) {
+        if (p.flashTimer > 0) {
+          ctx.filter = 'brightness(6) saturate(0)';
+        }
+        ctx.globalAlpha = 1;
+        ctx.drawImage(img, x - 16, y - 16, 32, 32);
+      } else {
+        ctx.fillStyle = accent;
+        ctx.fillRect(x - 10, y - 10, 20, 20);
+      }
+      ctx.restore();
+
+      // 炸药罐 / 冰冻图腾底部剩余倒计时条
+      if (p.kind !== 'chest_mimic') {
+        const ratio = Math.max(0, p.life / p.maxLife);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+        ctx.fillRect(x - 15, y + 20, 30, 3);
+        ctx.fillStyle = accent;
+        ctx.fillRect(x - 15, y + 20, Math.round(30 * ratio), 3);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /** 使用 0x72 真实 4 帧旋转像素金币绘制经验球 */
+  private drawXpOrbs(ctx: CanvasRenderingContext2D): void {
+    const coinFrame = Math.floor(this.elapsedSec * 10) % 4;
+    const coinImg = this.xpCoinImgs[coinFrame];
+    const ready = coinImg && coinImg.complete && coinImg.naturalWidth > 0;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    for (const orb of this.xpOrbs) {
+      if (ready) {
+        const w = orb.isEliteDrop ? 16 : 12;
+        const h = orb.isEliteDrop ? 18 : 14;
+        ctx.drawImage(coinImg, Math.round(orb.x - w / 2), Math.round(orb.y - h / 2), w, h);
+      } else {
+        const size = orb.isEliteDrop ? 7 : 5;
+        ctx.fillStyle = orb.isEliteDrop ? '#fde047' : '#34d399';
+        ctx.fillRect(Math.round(orb.x - size / 2), Math.round(orb.y - size / 2), size, size);
+      }
+    }
+    ctx.restore();
+  }
+
+  /** 渲染离子穿透雷霆光束（使用 fx_lightning.png 真实像素闪电拉伸） */
+  private drawLaserBeams(ctx: CanvasRenderingContext2D): void {
+    if (this.laserBeams.length === 0) return;
+    if (!this.fxLightningImg.complete || this.fxLightningImg.naturalWidth === 0) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.imageSmoothingEnabled = false;
+    for (const lb of this.laserBeams) {
+      const alpha = Math.max(0, lb.life / lb.maxLife);
+      const dx = lb.x2 - lb.x1;
+      const dy = lb.y2 - lb.y1;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 4) continue;
+      const angle = Math.atan2(dy, dx) - Math.PI / 2;
+      const beamW = Math.round(18 + 22 * alpha);
+
+      ctx.save();
+      ctx.translate(lb.x1, lb.y1);
+      ctx.rotate(angle);
+      ctx.globalAlpha = Math.min(1, alpha * 1.15);
+      ctx.drawImage(this.fxLightningImg, -beamW / 2, 0, beamW, dist);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  /** 渲染晶蟹太刀延伸出的寒冰地刺（使用 fx_ice_block.png 真实冰块贴图菱形竖立弹出） */
+  private drawIceSpikes(ctx: CanvasRenderingContext2D): void {
+    if (this.iceSpikes.length === 0) return;
+    if (!this.fxIceBlockImg.complete || this.fxIceBlockImg.naturalWidth === 0) return;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    for (const sp of this.iceSpikes) {
+      const alpha = Math.min(1, sp.life / 0.25);
+      const pop = Math.min(1, (sp.maxLife - sp.life) / 0.08);
+      const h = Math.round((sp.height + 10) * pop);
+      const w = Math.round(20 * pop);
+      const x = Math.round(sp.x);
+      const y = Math.round(sp.y);
+
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.92;
+      ctx.translate(x, y - h * 0.35);
+      ctx.scale(0.65, 1.35);
+      ctx.rotate(Math.PI / 4);
+      ctx.drawImage(this.fxIceBlockImg, -w / 2, -w / 2, w, w);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * 使用真实开源像素 PNG 差异化渲染 6 把传奇控场神器与折射魔球弹道
+   */
+  private drawBullets(ctx: CanvasRenderingContext2D): void {
+    const fireballOk = this.fxFireballImg.complete && this.fxFireballImg.naturalWidth > 0;
+    const orbOk = this.fxMagicOrbImg.complete && this.fxMagicOrbImg.naturalWidth > 0;
+    const slashOk = this.fxSlashImg.complete && this.fxSlashImg.naturalWidth > 0;
+    const kunaiOk = this.wpnKunaiImg.complete && this.wpnKunaiImg.naturalWidth > 0;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    this.bulletPool.forEachActive((b) => {
+      const alpha = Math.max(0.3, b.life / b.maxLife);
+      const angle = Math.atan2(b.vy, b.vx);
+      const speed = Math.hypot(b.vx, b.vy) || 1;
+      const nx = b.vx / speed;
+      const ny = b.vy / speed;
+
+      if (b.style === 'homing_orb') {
+        // 风雷折射追踪魔球：弧线飞行的真实像素冰蓝魔球
+        const progress = 1 - b.life / b.maxLife;
+        const curveOffset = Math.sin(progress * Math.PI) * 26;
+        const ox = Math.round(b.x - ny * curveOffset);
+        const oy = Math.round(b.y + nx * curveOffset);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.translate(ox, oy);
+        ctx.rotate(b.spin);
+        ctx.globalAlpha = alpha;
+        if (orbOk) {
+          ctx.drawImage(this.fxMagicOrbImg, -14, -14, 28, 28);
+        }
+        ctx.restore();
+        return;
+      }
+
+      if (b.style === 'rocket') {
+        // 紫晶脉冲手炮：真实像素能量炮弹（紫晶光晕滤镜）
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.translate(Math.round(b.x), Math.round(b.y));
+        ctx.rotate(angle);
+        ctx.globalAlpha = alpha;
+        if (fireballOk) {
+          ctx.filter = 'hue-rotate(245deg) saturate(2.2) brightness(1.2)';
+          ctx.drawImage(this.fxFireballImg, -26, -16, 52, 32);
+        }
+        ctx.restore();
+        return;
+      }
+
+      if (b.style === 'blood_whip') {
+        // 诅咒死神巨镰：真实 fx_whip_slash.png 暗红宽幅镰影
+        if (slashOk) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.translate(Math.round(b.x), Math.round(b.y));
+          ctx.rotate(angle);
+          ctx.globalAlpha = alpha;
+          ctx.filter = 'sepia(1) saturate(6) hue-rotate(-45deg) brightness(1.15)';
+          ctx.drawImage(this.fxSlashImg, -46, -18, 92, 36);
+          ctx.restore();
+        }
+        return;
+      }
+
+      if (b.style === 'prism_bow') {
+        // 雷霆风暴神弓：真实像素雷矢带青蓝光晕
+        if (kunaiOk) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.translate(Math.round(b.x), Math.round(b.y));
+          ctx.rotate(angle);
+          ctx.globalAlpha = alpha;
+          ctx.filter = 'sepia(1) saturate(4) hue-rotate(165deg) brightness(1.3)';
+          ctx.drawImage(this.wpnKunaiImg, -20, -8, 40, 16);
+          ctx.restore();
+        }
+        return;
+      }
+
+      // 黄金圣歌剑 (blade_wave) 与 凛冬星辰冰刃 (crystal_katana)：真实像素斩击弧光 PNG
+      const isCrystal = b.style === 'crystal_katana';
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.translate(Math.round(b.x), Math.round(b.y));
+      ctx.rotate(angle);
+      ctx.globalAlpha = alpha;
+      if (slashOk) {
+        const w = isCrystal ? 78 : 60;
+        const h = isCrystal ? 40 : 30;
+        if (isCrystal) {
+          ctx.filter = 'sepia(1) saturate(4) hue-rotate(165deg) brightness(1.35)';
+        } else if (b.color === '#facc15') {
+          ctx.filter = 'sepia(1) saturate(5) hue-rotate(5deg) brightness(1.3)';
+        }
+        ctx.drawImage(this.fxSlashImg, -w / 2, -h / 2, w, h);
+      }
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+
+  private drawEnemyLockBrackets(
+    ctx: CanvasRenderingContext2D,
+    b: EnemyVisualBounds,
+    animPhase: number
+  ): void {
+    const pad = 8;
+    const left = b.cx - b.halfW - pad;
+    const right = b.cx + b.halfW + pad;
+    const top = b.cy - b.halfH - pad;
+    const bottom = b.cy + b.halfH + pad;
+    const arm = Math.max(6, Math.min(13, Math.min(b.halfW, b.halfH) * 0.36));
+
+    ctx.save();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.globalAlpha = 0.8 + Math.sin(animPhase * 2) * 0.1;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'square';
+    ctx.shadowColor = 'rgba(56, 189, 248, 0.5)';
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.moveTo(left, top + arm);
+    ctx.lineTo(left, top);
+    ctx.lineTo(left + arm, top);
+    ctx.moveTo(right - arm, top);
+    ctx.lineTo(right, top);
+    ctx.lineTo(right, top + arm);
+    ctx.moveTo(right, bottom - arm);
+    ctx.lineTo(right, bottom);
+    ctx.lineTo(right - arm, bottom);
+    ctx.moveTo(left + arm, bottom);
+    ctx.lineTo(left, bottom);
+    ctx.lineTo(left, bottom - arm);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawEnemyFlyingShadow(
+    ctx: CanvasRenderingContext2D,
+    b: EnemyVisualBounds
+  ): void {
+    const baseY = b.cy + b.halfH + Math.max(5, b.halfH * 0.18);
+    const rx = Math.max(9, b.halfW * 0.62);
+    const ry = Math.max(2.5, rx * 0.2);
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(b.cx, baseY, rx * 1.3, ry * 1.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(b.cx, baseY, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawEnemyBossAura(
+    ctx: CanvasRenderingContext2D,
+    b: EnemyVisualBounds,
+    animPhase: number
+  ): void {
+    const pulse = 1 + Math.sin(animPhase * 1.4) * 0.05;
+    const baseY = b.cy + b.halfH * 0.72;
+    const rx = Math.max(24, b.halfW * 1.45) * pulse;
+    const ry = Math.max(7, b.halfH * 0.38);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.translate(b.cx, baseY);
+    ctx.scale(1, ry / rx);
+    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, rx);
+    glow.addColorStop(0, 'rgba(244, 63, 94, 0.32)');
+    glow.addColorStop(0.55, 'rgba(244, 63, 94, 0.13)');
+    glow.addColorStop(1, 'rgba(244, 63, 94, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    const goldCore = ctx.createRadialGradient(0, 0, 1, 0, 0, rx * 0.58);
+    goldCore.addColorStop(0, 'rgba(253, 224, 71, 0.16)');
+    goldCore.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = goldCore;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx * 0.58, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    for (let i = 0; i < 5; i++) {
+      const phase = (animPhase * 0.32 + i / 5) % 1;
+      const angle = animPhase * 0.45 + i * 2.4;
+      const ex = b.cx + Math.cos(angle) * b.halfW * 0.9;
+      const ey = baseY - phase * (b.halfH * 1.7 + 16);
+      ctx.globalAlpha = (1 - phase) * 0.5;
+      ctx.fillStyle = i % 2 === 0 ? '#f43f5e' : '#fde047';
+      ctx.fillRect(Math.round(ex) - 1, Math.round(ey) - 2, 2, 3);
+    }
+    ctx.restore();
+  }
+
+  private drawEnemyArmorAura(
+    ctx: CanvasRenderingContext2D,
+    b: EnemyVisualBounds,
+    animPhase: number
+  ): void {
+    const pulse = 1 + Math.sin(animPhase * 1.8) * 0.05;
+    const rx = (Math.max(12, b.halfW) * 1.3 + 7) * pulse;
+    const ry = (Math.max(12, b.halfH) * 1.22 + 7) * pulse;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.translate(b.cx, b.cy);
+    ctx.scale(1, ry / rx);
+    const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, rx);
+    glow.addColorStop(0, 'rgba(253, 224, 71, 0.13)');
+    glow.addColorStop(0.58, 'rgba(253, 224, 71, 0.055)');
+    glow.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.fillStyle = '#fde047';
+    for (let i = 0; i < 3; i++) {
+      const angle = animPhase * 0.5 + (i * Math.PI * 2) / 3;
+      const ex = b.cx + Math.cos(angle) * (b.halfW + 7);
+      const ey = b.cy + Math.sin(angle) * (b.halfH + 7);
+      ctx.globalAlpha = 0.38 + Math.sin(animPhase * 2.4 + i) * 0.16;
+      ctx.fillRect(Math.round(ex) - 1, Math.round(ey) - 1, 2, 2);
+    }
+    ctx.restore();
+  }
+
+  private drawArmorShieldIcon(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number
+  ): void {
+    ctx.save();
+    ctx.translate(Math.round(x), Math.round(y));
+    ctx.beginPath();
+    ctx.moveTo(-4.5, -5);
+    ctx.lineTo(0, -6.5);
+    ctx.lineTo(4.5, -5);
+    ctx.lineTo(4.2, 0.5);
+    ctx.lineTo(0, 5.5);
+    ctx.lineTo(-4.2, 0.5);
+    ctx.closePath();
+    const fill = ctx.createLinearGradient(0, -6.5, 0, 5.5);
+    fill.addColorStop(0, '#fef08a');
+    fill.addColorStop(0.55, '#fde047');
+    fill.addColorStop(1, '#ca8a04');
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.fillStyle = 'rgba(69, 26, 3, 0.72)';
+    ctx.fillRect(-1.5, -2.5, 3, 4.5);
+    ctx.restore();
+  }
+
+  private drawEnemyDashTrail(
+    ctx: CanvasRenderingContext2D,
+    e: Enemy,
+    b: EnemyVisualBounds
+  ): void {
+    const speed = Math.hypot(e.vx, e.vy);
+    if (speed < 8) return;
+
+    const nx = e.vx / speed;
+    const ny = e.vy / speed;
+    const px = -ny;
+    const py = nx;
+    const tailX = b.cx - nx * (b.halfW + 4);
+    const tailY = b.cy - ny * (b.halfH + 4);
+    const len = Math.min(34, 12 + speed * 0.12);
+    const spreadStep = Math.max(4, b.halfH * 0.32);
+    const accent = ENEMY_ACCENT_COLORS[e.kind];
+
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    for (let i = -1; i <= 1; i++) {
+      const spread = i * spreadStep;
+      const sx = tailX + px * spread;
+      const sy = tailY + py * spread;
+      ctx.globalAlpha = i === 0 ? 0.5 : 0.28;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx - nx * len, sy - ny * len);
+      ctx.stroke();
+    }
+
+    const profile = ENEMY_DASH_PROFILES[e.kind];
+    if (profile && e.dashActiveTimer > 0) {
+      const progress = Math.max(
+        0,
+        Math.min(1, 1 - e.dashActiveTimer / profile.duration)
+      );
+      const ringR = 6 + progress * (b.halfW + 10);
+      ctx.globalAlpha = (1 - progress) * 0.4;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(
+        b.cx,
+        b.cy + b.halfH * 0.72,
+        ringR,
+        ringR * 0.34,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawEnemyEnragedAura(
+    ctx: CanvasRenderingContext2D,
+    b: EnemyVisualBounds,
+    animPhase: number
+  ): void {
+    const baseY = b.cy + b.halfH * 0.72;
+    const pulse = 1 + Math.sin(animPhase * 2.2) * 0.08;
+    const rx = Math.max(18, b.halfW * 1.3) * pulse;
+    const ry = Math.max(6, b.halfH * 0.36);
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.translate(b.cx, baseY);
+    ctx.scale(1, ry / rx);
+    const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, rx);
+    glow.addColorStop(0, 'rgba(251, 113, 133, 0.3)');
+    glow.addColorStop(1, 'rgba(251, 113, 133, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.fillStyle = '#fb7185';
+    for (let i = 0; i < 3; i++) {
+      const phase = (animPhase * 0.55 + i / 3) % 1;
+      const ex = b.cx + Math.sin(animPhase * 2 + i * 2.1) * b.halfW * 0.5;
+      const ey = baseY - phase * (b.halfH * 1.5 + 10);
+      ctx.globalAlpha = (1 - phase) * 0.55;
+      ctx.fillRect(Math.round(ex) - 1, Math.round(ey) - 2, 2, 3);
+    }
+    ctx.restore();
+  }
+
+  private drawEnemies(ctx: CanvasRenderingContext2D): void {
+    for (const e of this.enemies) {
+      if (!e.alive) continue;
+      const isLocked = e.id === this.lockedEnemyId;
+      const isFlashing = e.flashTimer > 0;
+      const bobY = Math.sin(e.animPhase) * 2;
+      const flipX = e.x > this.width / 2;
+
+      ctx.save();
+      ctx.translate(Math.round(e.x), Math.round(e.y + bobY));
+      ctx.scale(e.scaleX, e.scaleY);
+      const visual = this.getEnemyVisualBounds(e);
+
+      if (e.flying) {
+        this.drawEnemyFlyingShadow(ctx, visual);
+      }
+
+      if (e.isBoss) {
+        this.drawEnemyBossAura(ctx, visual, e.animPhase);
+      }
+
+      if (e.isElite && e.shieldActive) {
+        this.drawEnemyArmorAura(ctx, visual, e.animPhase);
+      }
+
+      if (e.dashActiveTimer > 0) {
+        this.drawEnemyDashTrail(ctx, e, visual);
+      }
+
+      if (e.enraged) {
+        this.drawEnemyEnragedAura(ctx, visual, e.animPhase);
+      }
+
+      if (isLocked) {
+        this.drawEnemyLockBrackets(ctx, visual, e.animPhase);
+      }
+
+      const isTakingHit = e.hitAnimTimer > 0;
+      const animator = this.getEnemyAnimator(e.kind, isTakingHit);
+      const drawSize = this.getEnemyDrawSize(e.kind, e.isElite, !!e.isBoss);
+      // Kenji 与 Bandits 默认面朝左，其余魔物默认面朝右，统一面向中心玩家
+      const defaultLeft = DEFAULT_FACING_LEFT.has(e.kind);
+      const shouldFlip = defaultLeft ? e.x < this.width / 2 : flipX;
+      const spriteOffsetY = this.getEnemySpriteOffsetY(e);
+
+      if (isTakingHit && animator.isReady()) {
+        const hitProg = Math.min(0.99, 1 - e.hitAnimTimer / 0.16);
+        const hitFrame = Math.floor(hitProg * animator.getFrameCount());
+        animator.drawFrame(
+          ctx,
+          hitFrame,
+          0,
+          spriteOffsetY,
+          drawSize,
+          drawSize,
+          shouldFlip,
+          1,
+          isFlashing
+        );
+      } else {
+        animator.draw(
+          ctx,
+          0,
+          spriteOffsetY,
+          drawSize,
+          drawSize,
+          shouldFlip,
+          (c) => {
+            if (isFlashing) {
+              c.fillStyle = '#ffffff';
+              c.fillRect(-e.radius, -e.radius, e.radius * 2, e.radius * 2);
+              return;
+            }
+
+            if (e.isElite) {
+              c.fillStyle = '#b91c1c';
+              c.fillRect(-16, -14, 32, 28);
+              c.fillStyle = '#fde047';
+              c.fillRect(-12, -20, 6, 6);
+              c.fillRect(6, -20, 6, 6);
+            } else {
+              c.fillStyle = '#e11d48';
+              c.fillRect(-12, -12, 24, 24);
+              c.fillStyle = '#4c0519';
+              c.fillRect(-8, -8, 16, 16);
+            }
+          },
+          isFlashing
+        );
+      }
+
+      // 冰霜冻结覆层：真实像素冰块贴图（fx_ice_block.png）半透明包裹敌人
+      if (
+        e.freezeTimer > 0 &&
+        this.fxIceBlockImg.complete &&
+        this.fxIceBlockImg.naturalWidth > 0
+      ) {
+        const hw = visual.halfW + 7;
+        const hh = visual.halfH + 7;
+        const icePoints: Array<[number, number]> = [
+          [visual.cx - hw * 0.54, visual.cy - hh],
+          [visual.cx + hw * 0.54, visual.cy - hh],
+          [visual.cx + hw, visual.cy],
+          [visual.cx + hw * 0.54, visual.cy + hh],
+          [visual.cx - hw * 0.54, visual.cy + hh],
+          [visual.cx - hw, visual.cy],
+        ];
+        ctx.save();
+        ctx.beginPath();
+        icePoints.forEach(([x, y], i) => {
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.closePath();
+        ctx.clip();
+        ctx.globalAlpha = 0.52;
+        ctx.drawImage(
+          this.fxIceBlockImg,
+          visual.cx - hw,
+          visual.cy - hh,
+          hw * 2,
+          hh * 2
+        );
+        ctx.restore();
+
+        ctx.save();
+        ctx.beginPath();
+        icePoints.forEach(([x, y], i) => {
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.closePath();
+        ctx.strokeStyle = 'rgba(125, 211, 252, 0.42)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  /**
+   * 敌人头顶单词标签：
+   * - 仅渲染已进入视野的敌人，通过多轮 AABB 碰撞排斥彻底消除单词重叠
+   * - 锁定目标锚定不动且置顶放大高亮，被排开的标签自动绘制细引导线指向对应敌人
+   */
+  private drawEnemyWordTags(ctx: CanvasRenderingContext2D): void {
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    const charWidth = ENEMY_TAG_CHAR_WIDTH;
+    const padX = ENEMY_TAG_PAD_X;
+    const wordH = ENEMY_TAG_WORD_H;
+    const barGap = ENEMY_TAG_BAR_GAP;
+    const barH = ENEMY_TAG_BAR_H;
+    const enemyTagH = ENEMY_TAG_HEIGHT;
+    const margin = 5;
+
+    interface TagBox {
+      enemy?: Enemy;
+      prop?: ArenaProp;
+      x: number;
+      y: number;
+      radius: number;
+      word: string;
+      typedIndex: number;
+      isLocked: boolean;
+      shielded: boolean;
+      borderColor: string;
+      dist: number;
+      bx: number;
+      by: number;
+      origX: number;
+      origY: number;
+      boxW: number;
+      wordH: number;
+      boxH: number;
+    }
+
+    const tags: TagBox[] = [];
+    for (const e of this.enemies) {
+      if (!e.alive || !this.isEnemyVisible(e)) continue;
+      const isLocked = e.id === this.lockedEnemyId;
+      const shielded = e.isElite && e.shieldActive;
+      const boxW = Math.ceil(
+        e.word.length * charWidth + padX * 2 + (shielded ? 11 : 0)
+      );
+      const origX = Math.round(e.x - boxW / 2);
+      const origY = Math.round(
+        e.y - e.radius - (e.isBoss ? ENEMY_TAG_OFFSET_Y + 8 : ENEMY_TAG_OFFSET_Y)
+      );
+      tags.push({
+        enemy: e,
+        x: e.x,
+        y: e.y,
+        radius: e.radius,
+        word: e.word,
+        typedIndex: e.typedIndex,
+        isLocked,
+        shielded,
+        borderColor: isLocked
+          ? '#38bdf8'
+          : e.isElite
+          ? '#fde047'
+          : 'rgba(148, 163, 184, 0.55)',
+        dist: Math.hypot(e.x - cx, e.y - cy),
+        bx: origX,
+        by: origY,
+        origX,
+        origY,
+        boxW,
+        wordH,
+        boxH: enemyTagH,
+      });
+    }
+
+    // 同步纳入战场互动机关词框，统一参与防重叠排斥！
+    for (const p of this.props) {
+      if (!p.alive) continue;
+      const isLocked = p.id === this.lockedPropId;
+      const boxW = Math.ceil(p.word.length * charWidth + padX * 2);
+      const origX = Math.round(p.x - boxW / 2);
+      const origY = Math.round(p.y - p.radius - 34);
+      const propColor =
+        p.kind === 'barrel'
+          ? '#fb923c'
+          : p.kind === 'frost_totem'
+          ? '#7dd3fc'
+          : '#fde047';
+      tags.push({
+        prop: p,
+        x: p.x,
+        y: p.y,
+        radius: p.radius,
+        word: p.word,
+        typedIndex: p.typedIndex,
+        isLocked,
+        shielded: false,
+        borderColor: propColor,
+        dist: Math.hypot(p.x - cx, p.y - cy),
+        bx: origX,
+        by: origY,
+        origX,
+        origY,
+        boxW,
+        wordH,
+        boxH: wordH,
+      });
+    }
+
+    // 按优先级排序：锁定目标最优先锚定，其次按距玩家由近到远
+    tags.sort((a, b) => {
+      if (a.isLocked !== b.isLocked) return a.isLocked ? -1 : 1;
+      return a.dist - b.dist;
+    });
+
+    // 4 轮 AABB 排斥求解，彻底消除同屏单词框重叠（同时避开左上羁绊栏区域）
+    const minY = 10;
+    const maxY = this.height - 10;
+    for (let iter = 0; iter < 4; iter++) {
+      for (let i = 0; i < tags.length; i++) {
+        for (let j = i + 1; j < tags.length; j++) {
+          const a = tags[i];
+          const b = tags[j];
+          const overlapX =
+            Math.min(a.bx + a.boxW + margin, b.bx + b.boxW + margin) -
+            Math.max(a.bx, b.bx);
+          const overlapY =
+            Math.min(a.by + a.boxH + margin, b.by + b.boxH + margin) -
+            Math.max(a.by, b.by);
+
+          if (overlapX > 0 && overlapY > 0) {
+            if (overlapY <= overlapX) {
+              const dir = b.by >= a.by ? 1 : -1;
+              if (a.isLocked) {
+                b.by += dir * overlapY;
+              } else {
+                a.by -= dir * (overlapY * 0.45);
+                b.by += dir * (overlapY * 0.55);
+              }
+            } else {
+              const dir = b.bx >= a.bx ? 1 : -1;
+              if (a.isLocked) {
+                b.bx += dir * overlapX;
+              } else {
+                a.bx -= dir * (overlapX * 0.45);
+                b.bx += dir * (overlapX * 0.55);
+              }
+            }
+          }
+        }
+      }
+
+      // 钳制在可视区域内
+      for (const t of tags) {
+        t.bx = Math.max(10, Math.min(this.width - t.boxW - 10, t.bx));
+        t.by = Math.max(minY, Math.min(maxY - t.boxH, t.by));
+      }
+    }
+
+    // 反转绘制顺序，确保锁定目标与近身敌人的单词永远处于最顶层
+    const hasLock = this.lockedEnemyId !== null || this.lockedPropId !== null;
+    ctx.save();
+    ctx.font = '700 15px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+
+    for (let idx = tags.length - 1; idx >= 0; idx--) {
+      const t = tags[idx];
+      const e = t.enemy;
+      const bx = Math.round(t.bx);
+      const by = Math.round(t.by);
+
+      // 若标签因防重叠被推开，画一条极细引导线指明归属目标
+      const shiftDist = Math.hypot(bx - t.origX, by - t.origY);
+      if (shiftDist > 10) {
+        ctx.save();
+        ctx.strokeStyle = t.isLocked
+          ? 'rgba(56, 189, 248, 0.55)'
+          : 'rgba(148, 163, 184, 0.32)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(bx + t.boxW / 2, by + t.boxH);
+        ctx.lineTo(t.x, t.y - t.radius);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.save();
+      // 已锁定目标时，轻微降低其他非锁定标签透明度，聚焦视线
+      ctx.globalAlpha = hasLock && !t.isLocked ? 0.78 : 1;
+
+      ctx.save();
+      ctx.shadowColor = t.isLocked
+        ? 'rgba(56, 189, 248, 0.45)'
+        : t.prop
+        ? `${t.borderColor}66`
+        : 'rgba(0, 0, 0, 0.72)';
+      ctx.shadowBlur = t.isLocked || t.prop ? 12 : 8;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = t.isLocked
+        ? 'rgba(12, 22, 38, 0.98)'
+        : 'rgba(9, 13, 22, 0.92)';
+      this.roundRect(ctx, bx, by, t.boxW, t.wordH, 6);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = t.borderColor;
+      ctx.lineWidth = t.isLocked || t.prop ? 2 : 1.2;
+      this.roundRect(ctx, bx, by, t.boxW, t.wordH, 6);
+      ctx.stroke();
+
+      if (t.shielded) {
+        this.drawArmorShieldIcon(ctx, bx + 5.5, by + t.wordH / 2);
+      }
+
+      // 逐字符着色渲染：已输入大幅压暗+细删除线、当前待敲高亮光标底块、未输入纯白
+      let tx = bx + padX + (t.shielded ? 11 : 0);
+      const ty = by + t.wordH / 2 + 0.5;
+      for (let i = 0; i < t.word.length; i++) {
+        const ch = t.word[i];
+        if (i < t.typedIndex) {
+          ctx.fillStyle = '#475569';
+          ctx.fillText(ch, tx, ty);
+          ctx.fillStyle = 'rgba(74, 222, 128, 0.45)';
+          ctx.fillRect(tx, Math.round(ty), charWidth - 1, 1);
+        } else if (i === t.typedIndex) {
+          if (t.isLocked) {
+            ctx.fillStyle = '#fde047';
+            this.roundRect(ctx, tx - 1, by + 3, charWidth + 1, t.wordH - 6, 3);
+            ctx.fill();
+            ctx.fillStyle = '#090d16';
+            ctx.fillText(ch, tx, ty);
+          } else {
+            ctx.fillStyle = t.prop ? t.borderColor : '#38bdf8';
+            ctx.fillText(ch, tx, ty);
+            ctx.fillRect(tx, by + t.wordH - 4, charWidth - 1, 1.5);
+          }
+        } else {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(ch, tx, ty);
+        }
+        tx += charWidth;
+      }
+
+      // Boss 在单词框上方显示多段血条格子
+      if (e?.isBoss && e.bossPhasesTotal && e.bossPhasesRemaining) {
+        const segGap = 3;
+        const segW = Math.max(
+          10,
+          Math.floor((t.boxW - segGap * (e.bossPhasesTotal - 1)) / e.bossPhasesTotal)
+        );
+        for (let s = 0; s < e.bossPhasesTotal; s++) {
+          ctx.fillStyle = s < e.bossPhasesRemaining ? '#f43f5e' : '#334155';
+          ctx.fillRect(bx + s * (segW + segGap), by - 7, segW, 4);
+        }
+      }
+
+      // 敌人常驻血条：每敲对一个字母扣一格，剩余血量与单词进度严格一致
+      if (e) {
+        const barX = bx + 2;
+        const barY = by + t.wordH + barGap;
+        const barW = t.boxW - 4;
+        const remainingRatio = Math.max(
+          0,
+          (e.word.length - e.typedIndex) / e.word.length
+        );
+        const fillW = Math.max(
+          remainingRatio > 0 ? 2 : 0,
+          Math.round(barW * remainingRatio)
+        );
+        const lowHp = remainingRatio <= 0.34;
+
+        ctx.fillStyle = 'rgba(34, 8, 13, 0.96)';
+        this.roundRect(ctx, barX, barY, barW, barH, 2.5);
+        ctx.fill();
+
+        if (fillW > 0) {
+          ctx.fillStyle = lowHp ? '#fda4af' : '#ef4444';
+          this.roundRect(ctx, barX, barY, fillW, barH, Math.min(2.5, fillW / 2));
+          ctx.fill();
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+          ctx.fillRect(barX + 1, barY + 1, Math.max(0, fillW - 2), 1);
+        }
+
+        if (e.flashTimer > 0 && fillW < barW) {
+          const damageW = Math.min(barW - fillW, Math.ceil(barW / e.word.length));
+          ctx.fillStyle = 'rgba(248, 250, 252, 0.8)';
+          ctx.fillRect(barX + fillW, barY, damageW, barH);
+        }
+
+        ctx.strokeStyle = lowHp
+          ? 'rgba(254, 205, 211, 0.92)'
+          : 'rgba(248, 113, 113, 0.62)';
+        ctx.lineWidth = 1;
+        this.roundRect(ctx, barX - 0.5, barY - 0.5, barW + 1, barH + 1, 3);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  private roundRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number
+  ): void {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+}

@@ -1,0 +1,19 @@
+# Tasks
+
+项目任务记录目录。文件名使用 `NNN-slug.md`，按执行顺序编号，一个任务一个文件。
+
+约定不放在这里，统一放在 `docs/`。
+
+## 任务
+
+- [002 · 一次性打字街机：自动反馈与武器进化](./002-one-shot-typing-arcade.md) — 第一个开发任务 / 已自测
+- [003 · 敌人多样性、血条与素材接入](./003-enemy-diversity-and-health-bars.md) — 已自测
+- [004 · 战斗 HUD 收敛](./004-combat-hud-simplification.md) — 已自测
+- [005 · 敌人状态标记视觉收敛](./005-enemy-state-visual-refinement.md) — 已自测
+
+## 约定
+
+- [素材来源与授权](../docs/asset-sourcing.md)
+- 先写清目标、范围和验收标准，再开始下载或改代码。
+- 第三方素材必须记录来源、授权、作者和下载日期。
+- `CC0` 不等于“不用看页面”，每个素材包仍以原页面授权为准。
