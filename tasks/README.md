@@ -10,6 +10,7 @@
 - [003 · 敌人多样性、血条与素材接入](./003-enemy-diversity-and-health-bars.md) — 已自测
 - [004 · 战斗 HUD 收敛](./004-combat-hud-simplification.md) — 已自测
 - [005 · 敌人状态标记视觉收敛](./005-enemy-state-visual-refinement.md) — 已自测
+- [006 · GitHub Pages 自动构建与部署](./006-github-pages-deploy.md) — 已上线
 
 ## 约定
 

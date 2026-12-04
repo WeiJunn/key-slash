@@ -23,7 +23,9 @@ npm run build
 
 ## 部署
 
-推送到 `main` 后，GitHub Actions 会自动构建并发布到 GitHub Pages。工作流见 `.github/workflows/deploy-pages.yml`。
+推送到 GitHub 的 `main` 后，GitHub Actions 会自动构建并发布到 GitHub Pages。工作流见 `.github/workflows/deploy-pages.yml`。
+
+Gitee 仓库作为源码镜像保留。Gitee Pages 已停止服务，因此公网展示使用 GitHub Pages；Gitee 侧另有 `.workflow/build.yml`，在启用 Gitee Go 后可对 `master` 推送执行同样的构建与产物暂存。
 
 ## 核心规则
 

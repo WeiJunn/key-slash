@@ -1,0 +1,29 @@
+version: '1.0'
+name: keyslash-build
+displayName: KeySlash Build
+
+stages:
+  - stage:
+      name: build
+      displayName: Build
+      steps:
+        - step: build@nodejs
+          name: build_nodejs
+          displayName: Build static site
+          nodeVersion: 18.20.4
+          commands:
+            - set -e
+            - npm config set registry https://registry.npmmirror.com
+            - npm ci
+            - npm run build
+          artifacts:
+            - name: BUILD_ARTIFACT
+              path:
+                - ./dist
+
+triggers:
+  push:
+    branches:
+      include:
+        - master
+        - main
