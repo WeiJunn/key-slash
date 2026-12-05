@@ -1,4 +1,5 @@
 import { ObjectPool } from './ObjectPool';
+import { getTintedSpriteCanvas } from './spriteTintCache';
 import {
   FloatingText,
   GroundDecal,
@@ -419,6 +420,9 @@ export class JuiceManager {
       maxLife: 0.36,
       color,
     });
+    if (this.shockwaves.length > 18) {
+      this.shockwaves.shift();
+    }
   }
 
   /** 添加连锁闪电弧线 */
@@ -556,28 +560,6 @@ export class JuiceManager {
     ctx.restore();
   }
 
-  /** 根据特效主色返回对应的 CSS 滤镜着色，保留真实素材纹理细节 */
-  private getRingTintFilter(color: string): string {
-    const c = color.toLowerCase();
-    if (c.includes('fb923c') || c.includes('ef4444') || c.includes('f97316')) {
-      return 'sepia(1) saturate(5) hue-rotate(-20deg) brightness(1.15)';
-    }
-    if (c.includes('f43f5e') || c.includes('fb7185')) {
-      return 'sepia(1) saturate(5) hue-rotate(-45deg) brightness(1.1)';
-    }
-    if (c.includes('fde047') || c.includes('facc15')) {
-      return 'sepia(1) saturate(4.5) hue-rotate(10deg) brightness(1.2)';
-    }
-    if (c.includes('f472b6')) {
-      return 'sepia(1) saturate(4) hue-rotate(285deg) brightness(1.15)';
-    }
-    if (c.includes('4ade80') || c.includes('34d399')) {
-      return 'sepia(1) saturate(4) hue-rotate(75deg) brightness(1.15)';
-    }
-    // 默认冰蓝 / 青蓝冲击波
-    return 'sepia(1) saturate(4) hue-rotate(165deg) brightness(1.2)';
-  }
-
   /** 判断该震荡波是否属于爆破类（叠加 12 帧真实像素爆炸序列帧） */
   private isExplosionColor(color: string): boolean {
     const c = color.toLowerCase();
@@ -601,10 +583,11 @@ export class JuiceManager {
 
       if (this.ringReady && this.ringImg) {
         const size = sw.radius * 2.15;
+        const ringCanvas =
+          getTintedSpriteCanvas(this.ringImg, sw.color) ?? this.ringImg;
         ctx.globalAlpha = Math.min(1, alpha * 0.95);
-        ctx.filter = this.getRingTintFilter(sw.color);
         ctx.drawImage(
-          this.ringImg,
+          ringCanvas,
           Math.round(sw.x - size / 2),
           Math.round(sw.y - size / 2),
           Math.round(size),
@@ -618,7 +601,6 @@ export class JuiceManager {
         const sx = (frame % 6) * 32;
         const sy = Math.floor(frame / 6) * 32;
         const expSize = Math.round(Math.max(72, Math.min(184, sw.maxRadius * 1.45)));
-        ctx.filter = 'none';
         ctx.globalCompositeOperation = 'source-over';
         ctx.globalAlpha = Math.min(1, alpha * 1.35);
         ctx.drawImage(
@@ -650,15 +632,14 @@ export class JuiceManager {
         const scale = 0.7 + progress * 0.55;
         const drawW = s.radius * 2.5 * scale;
         const drawH = s.radius * 1.25 * scale;
+        const slashCanvas =
+          getTintedSpriteCanvas(this.slashImg, s.isElite ? '#fde047' : s.color) ??
+          this.slashImg;
         ctx.globalAlpha = Math.min(1, alpha * 1.35);
-        if (s.isElite) {
-          ctx.filter = 'sepia(1) saturate(4) hue-rotate(-10deg) brightness(1.25)';
-        }
-        ctx.drawImage(this.slashImg, -drawW / 2, -drawH / 2, drawW, drawH);
+        ctx.drawImage(slashCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
       }
 
       // 叠加锐利居合白核斩线，让处决刀光更利落
-      ctx.filter = 'none';
       const lineLen = s.radius * (1.55 + progress * 0.5);
       const lineHalfH = Math.max(1.2, (s.isElite ? 4.2 : 3.0) * alpha);
       ctx.globalAlpha = Math.min(1, alpha * 1.1);

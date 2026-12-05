@@ -5,6 +5,8 @@
  * 在未加载外部 PNG 时，自动回退至高对比度像素几何矢量绘制。
  */
 
+import { getWhiteSilhouetteCanvas } from './spriteTintCache';
+
 export interface SpriteSheetConfig {
   /** 图片路径或 DataURL */
   src: string;
@@ -112,11 +114,11 @@ export class SpriteAnimator {
     if (flipX) {
       ctx.scale(-1, 1);
     }
-    if (flashWhite) {
-      ctx.filter = 'brightness(8) contrast(2) saturate(0)';
-    }
+    const frameImage = flashWhite
+      ? getWhiteSilhouetteCanvas(this.image) ?? this.image
+      : this.image;
     ctx.drawImage(
-      this.image,
+      frameImage,
       sx,
       sy,
       this.config.frameWidth,
@@ -153,11 +155,11 @@ export class SpriteAnimator {
     if (this.isReady() && this.image && this.config) {
       const sx = ((this.config.startCol ?? 0) + this.currentFrame) * this.config.frameWidth;
       const sy = (this.config.row ?? 0) * this.config.frameHeight;
-      if (flashWhite) {
-        ctx.filter = 'brightness(8) contrast(2) saturate(0)';
-      }
+      const frameImage = flashWhite
+        ? getWhiteSilhouetteCanvas(this.image) ?? this.image
+        : this.image;
       ctx.drawImage(
-        this.image,
+        frameImage,
         sx,
         sy,
         this.config.frameWidth,

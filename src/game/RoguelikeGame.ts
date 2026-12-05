@@ -29,6 +29,10 @@ import {
 } from './skills';
 import { SpriteAnimator, SpriteSheetConfig } from './SpriteAnimator';
 import {
+  getTintedSpriteCanvas,
+  getWhiteSilhouetteCanvas,
+} from './spriteTintCache';
+import {
   ArenaProp,
   AttackStyle,
   Bullet,
@@ -789,7 +793,7 @@ export class RoguelikeGame {
     const rect = this.canvas.getBoundingClientRect();
     this.width = Math.max(320, Math.floor(rect.width || 960));
     this.height = Math.max(240, Math.floor(rect.height || 580));
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
     this.canvas.width = Math.floor(this.width * this.dpr);
     this.canvas.height = Math.floor(this.height * this.dpr);
@@ -3561,14 +3565,16 @@ export class RoguelikeGame {
       const pulse = 0.86 + Math.sin(this.elapsedSec * 12 + gw.x) * 0.14;
       const outerSize = Math.round(gw.radius * 1.9 * pulse);
       const innerSize = Math.round(gw.radius * 0.9 * (1.1 - pulse * 0.25));
+      const ringCanvas =
+        getTintedSpriteCanvas(
+          this.fxRingImg,
+          gw.supernova ? '#a855f7' : '#7c3aed'
+        ) ?? this.fxRingImg;
 
       ctx.save();
       ctx.globalAlpha = alpha * 0.72;
-      ctx.filter = gw.supernova
-        ? 'sepia(1) saturate(5) hue-rotate(250deg) brightness(1.15)'
-        : 'sepia(1) saturate(4.5) hue-rotate(225deg) brightness(1.1)';
       ctx.drawImage(
-        this.fxRingImg,
+        ringCanvas,
         Math.round(gw.x - outerSize / 2),
         Math.round(gw.y - outerSize / 2),
         outerSize,
@@ -3576,7 +3582,7 @@ export class RoguelikeGame {
       );
       ctx.globalAlpha = alpha * 0.9;
       ctx.drawImage(
-        this.fxRingImg,
+        ringCanvas,
         Math.round(gw.x - innerSize / 2),
         Math.round(gw.y - innerSize / 2),
         innerSize,
@@ -3624,15 +3630,15 @@ export class RoguelikeGame {
     for (const fz of this.fireZones) {
       const alpha = Math.min(1, fz.life / 0.7);
       ctx.save();
-      if (fz.canChain) {
-        // 极寒冻土：冰蓝霜火视觉
-        ctx.filter = 'hue-rotate(175deg) saturate(2.2) brightness(1.15)';
-      }
+      // 极寒冻土：冰蓝霜火视觉（离屏染色，避免每帧滤镜）
+      const fireCanvas = fz.canChain
+        ? getTintedSpriteCanvas(this.fxFireImg, '#7dd3fc') ?? this.fxFireImg
+        : this.fxFireImg;
       const centerFlicker = 0.92 + Math.sin(this.elapsedSec * 14 + fz.x) * 0.12;
       const centerSize = Math.round(fz.radius * 1.1 * centerFlicker);
       ctx.globalAlpha = alpha * 0.68;
       ctx.drawImage(
-        this.fxFireImg,
+        fireCanvas,
         Math.round(fz.x - centerSize / 2),
         Math.round(fz.y - centerSize * 0.62),
         centerSize,
@@ -3649,7 +3655,7 @@ export class RoguelikeGame {
         const sz = Math.round(fz.radius * 0.65 * flick);
         ctx.globalAlpha = alpha * 0.5;
         ctx.drawImage(
-          this.fxFireImg,
+          fireCanvas,
           Math.round(fx - sz / 2),
           Math.round(fy - sz * 0.62),
           sz,
@@ -3672,6 +3678,8 @@ export class RoguelikeGame {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.imageSmoothingEnabled = false;
+    const slashCanvas =
+      getTintedSpriteCanvas(this.fxSlashImg, '#38bdf8') ?? this.fxSlashImg;
     for (const cs of this.crossSlashes) {
       const progress = Math.max(0, Math.min(1, 1 - cs.life / cs.maxLife));
       const alpha = Math.max(0, cs.life / cs.maxLife);
@@ -3683,8 +3691,7 @@ export class RoguelikeGame {
         ctx.translate(cs.x, cs.y);
         ctx.rotate(ang);
         ctx.globalAlpha = Math.min(1, alpha * 1.15);
-        ctx.filter = 'sepia(1) saturate(4) hue-rotate(165deg) brightness(1.3)';
-        ctx.drawImage(this.fxSlashImg, -diag / 2, -slashH / 2, diag, slashH);
+        ctx.drawImage(slashCanvas, -diag / 2, -slashH / 2, diag, slashH);
         ctx.restore();
       }
     }
@@ -3832,11 +3839,10 @@ export class RoguelikeGame {
           ? this.propTotemImg
           : this.propChestImg;
       if (img.complete && img.naturalWidth > 0) {
-        if (p.flashTimer > 0) {
-          ctx.filter = 'brightness(6) saturate(0)';
-        }
+        const renderImg =
+          p.flashTimer > 0 ? getWhiteSilhouetteCanvas(img) ?? img : img;
         ctx.globalAlpha = 1;
-        ctx.drawImage(img, x - 16, y - 16, 32, 32);
+        ctx.drawImage(renderImg, x - 16, y - 16, 32, 32);
       } else {
         ctx.fillStyle = accent;
         ctx.fillRect(x - 10, y - 10, 20, 20);
@@ -3975,8 +3981,10 @@ export class RoguelikeGame {
         ctx.rotate(angle);
         ctx.globalAlpha = alpha;
         if (fireballOk) {
-          ctx.filter = 'hue-rotate(245deg) saturate(2.2) brightness(1.2)';
-          ctx.drawImage(this.fxFireballImg, -26, -16, 52, 32);
+          const rocketCanvas =
+            getTintedSpriteCanvas(this.fxFireballImg, '#a855f7') ??
+            this.fxFireballImg;
+          ctx.drawImage(rocketCanvas, -26, -16, 52, 32);
         }
         ctx.restore();
         return;
@@ -3990,8 +3998,9 @@ export class RoguelikeGame {
           ctx.translate(Math.round(b.x), Math.round(b.y));
           ctx.rotate(angle);
           ctx.globalAlpha = alpha;
-          ctx.filter = 'sepia(1) saturate(6) hue-rotate(-45deg) brightness(1.15)';
-          ctx.drawImage(this.fxSlashImg, -46, -18, 92, 36);
+          const bloodSlashCanvas =
+            getTintedSpriteCanvas(this.fxSlashImg, '#dc2626') ?? this.fxSlashImg;
+          ctx.drawImage(bloodSlashCanvas, -46, -18, 92, 36);
           ctx.restore();
         }
         return;
@@ -4005,8 +4014,9 @@ export class RoguelikeGame {
           ctx.translate(Math.round(b.x), Math.round(b.y));
           ctx.rotate(angle);
           ctx.globalAlpha = alpha;
-          ctx.filter = 'sepia(1) saturate(4) hue-rotate(165deg) brightness(1.3)';
-          ctx.drawImage(this.wpnKunaiImg, -20, -8, 40, 16);
+          const prismCanvas =
+            getTintedSpriteCanvas(this.wpnKunaiImg, '#38bdf8') ?? this.wpnKunaiImg;
+          ctx.drawImage(prismCanvas, -20, -8, 40, 16);
           ctx.restore();
         }
         return;
@@ -4022,12 +4032,15 @@ export class RoguelikeGame {
       if (slashOk) {
         const w = isCrystal ? 78 : 60;
         const h = isCrystal ? 40 : 30;
+        let slashCanvas: HTMLImageElement | HTMLCanvasElement = this.fxSlashImg;
         if (isCrystal) {
-          ctx.filter = 'sepia(1) saturate(4) hue-rotate(165deg) brightness(1.35)';
+          slashCanvas =
+            getTintedSpriteCanvas(this.fxSlashImg, '#7dd3fc') ?? this.fxSlashImg;
         } else if (b.color === '#facc15') {
-          ctx.filter = 'sepia(1) saturate(5) hue-rotate(5deg) brightness(1.3)';
+          slashCanvas =
+            getTintedSpriteCanvas(this.fxSlashImg, '#facc15') ?? this.fxSlashImg;
         }
-        ctx.drawImage(this.fxSlashImg, -w / 2, -h / 2, w, h);
+        ctx.drawImage(slashCanvas, -w / 2, -h / 2, w, h);
       }
       ctx.restore();
     });
@@ -4047,12 +4060,8 @@ export class RoguelikeGame {
     const arm = Math.max(6, Math.min(13, Math.min(b.halfW, b.halfH) * 0.36));
 
     ctx.save();
-    ctx.strokeStyle = '#38bdf8';
-    ctx.globalAlpha = 0.8 + Math.sin(animPhase * 2) * 0.1;
-    ctx.lineWidth = 2;
     ctx.lineCap = 'square';
-    ctx.shadowColor = 'rgba(56, 189, 248, 0.5)';
-    ctx.shadowBlur = 6;
+    ctx.globalAlpha = 0.8 + Math.sin(animPhase * 2) * 0.1;
     ctx.beginPath();
     ctx.moveTo(left, top + arm);
     ctx.lineTo(left, top);
@@ -4066,6 +4075,14 @@ export class RoguelikeGame {
     ctx.moveTo(left + arm, bottom);
     ctx.lineTo(left, bottom);
     ctx.lineTo(left, bottom - arm);
+
+    // 双层描边模拟柔光：外层宽低透明 + 内层锐利高亮，替代高斯阴影。
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.3)';
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.2;
     ctx.stroke();
     ctx.restore();
   }
@@ -4619,19 +4636,28 @@ export class RoguelikeGame {
       ctx.globalAlpha = hasLock && !t.isLocked ? 0.78 : 1;
 
       ctx.save();
-      ctx.shadowColor = t.isLocked
-        ? 'rgba(56, 189, 248, 0.45)'
-        : t.prop
-        ? `${t.borderColor}66`
-        : 'rgba(0, 0, 0, 0.72)';
-      ctx.shadowBlur = t.isLocked || t.prop ? 12 : 8;
-      ctx.shadowOffsetY = 2;
+      // 低成本偏移底影，替代逐帧高斯模糊阴影。
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      this.roundRect(ctx, bx, by + 2, t.boxW, t.wordH, 6);
+      ctx.fill();
       ctx.fillStyle = t.isLocked
         ? 'rgba(12, 22, 38, 0.98)'
         : 'rgba(9, 13, 22, 0.92)';
       this.roundRect(ctx, bx, by, t.boxW, t.wordH, 6);
       ctx.fill();
       ctx.restore();
+
+      // 锁定 / 机关标签加一层低透明外缘柔光，再叠清晰描边。
+      if (t.isLocked || t.prop) {
+        ctx.save();
+        ctx.strokeStyle = t.isLocked
+          ? 'rgba(56, 189, 248, 0.24)'
+          : `${t.borderColor}40`;
+        ctx.lineWidth = 4;
+        this.roundRect(ctx, bx, by, t.boxW, t.wordH, 6);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       ctx.strokeStyle = t.borderColor;
       ctx.lineWidth = t.isLocked || t.prop ? 2 : 1.2;

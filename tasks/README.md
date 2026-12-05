@@ -12,6 +12,7 @@
 - [005 · 敌人状态标记视觉收敛](./005-enemy-state-visual-refinement.md) — 已自测
 - [006 · GitHub Pages 自动构建与部署](./006-github-pages-deploy.md) — 已上线
 - [007 · Boss 分裂技能、空格连词与打错减 CD 惩罚](./007-boss-split-skill-and-mistake-cd.md) — 已完成 / 已自测
+- [008 · Canvas 2D 渲染性能优化](./008-canvas-render-performance.md) — 已完成 / 已验证
 
 ## 约定
 
