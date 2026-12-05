@@ -122,9 +122,19 @@ export interface Enemy {
   isElite: boolean;
   /** 是否为波次大 Boss（多段连词血条） */
   isBoss?: boolean;
+  /** 是否为 3 分钟终局 Boss（击杀即胜利结算；随机 Boss 击杀仅给战利品并继续战斗） */
+  isFinalBoss?: boolean;
   /** Boss 剩余词段数（含当前词，击破当前词切换下一词） */
   bossPhasesRemaining?: number;
   bossPhasesTotal?: number;
+  /** Boss 分裂技能剩余冷却（秒） */
+  bossSkillCooldown?: number;
+  /** Boss 分裂技能完整冷却（秒） */
+  bossSkillCooldownMax?: number;
+  /** 技能减 CD / 施放后的短促高亮计时（秒） */
+  bossSkillCdFlashTimer?: number;
+  /** 是否由 Boss 分裂技能召唤出的小怪 */
+  isBossMinion?: boolean;
   /** 精英怪是否仍持有能量护盾（击破时触发碎盾特效） */
   shieldActive: boolean;
   /** 触发精英怪的薄弱字母 */
@@ -373,6 +383,8 @@ export interface HudSnapshot {
   jamRemaining: number;
   empUnlocked: boolean;
   empCooldownRatio: number;
+  /** 击杀 Boss 奖励的主动清屏技能次数（按空格触发） */
+  screenClearCharges: number;
   slowMoActive: boolean;
   weakestKey: Letter;
   /** 当前心流槽进度 */

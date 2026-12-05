@@ -29,8 +29,17 @@ export class JuiceManager {
   public readonly particlePool: ObjectPool<Particle>;
   public readonly floatingTextPool: ObjectPool<FloatingText>;
 
-  /** 刀光残影、闪电链、EMP 震荡波与地面残痕 */
+  /** 刀光残影、受击星芒、闪电链、EMP 震荡波与地面残痕 */
   public readonly slashes: SlashEffect[] = [];
+  private readonly impactFlashes: Array<{
+    x: number;
+    y: number;
+    angle: number;
+    radius: number;
+    color: string;
+    life: number;
+    maxLife: number;
+  }> = [];
   public readonly lightnings: LightningArc[] = [];
   public readonly shockwaves: ShockwaveRing[] = [];
   public readonly groundDecals: GroundDecal[] = [];
@@ -122,33 +131,139 @@ export class JuiceManager {
   }
 
   /**
-   * 单字命中（轻击）：3 个清脆小火花，绝不加顿帧
+   * 单字劈砍命中：斜向刀光斩痕 + 受击星芒 + 高速飞溅火花 + 扎实定向微震（绝不加顿帧）
+   */
+  public triggerLightSlash(
+    x: number,
+    y: number,
+    dirX: number,
+    dirY: number,
+    color = '#38bdf8',
+    variant: 1 | 2 = 1,
+    intensity = 1
+  ): void {
+    const baseAngle = Math.atan2(dirY, dirX);
+    const clamped = Math.max(0.8, Math.min(1.6, intensity));
+    const slashAngle = baseAngle + (variant === 1 ? -0.58 : 0.58);
+
+    // 1. 每刀都在敌人身上画出利落的斜向斩痕（左右交替连斩）
+    this.slashes.push({
+      x,
+      y,
+      angle: slashAngle,
+      radius: Math.round(30 * clamped),
+      color,
+      isElite: clamped >= 1.25,
+      life: 0.14,
+      maxLife: 0.14,
+    });
+    if (this.slashes.length > 24) {
+      this.slashes.shift();
+    }
+
+    // 2. 命中点高光星芒
+    this.impactFlashes.push({
+      x,
+      y,
+      angle: slashAngle,
+      radius: 17 * clamped,
+      color,
+      life: 0.09,
+      maxLife: 0.09,
+    });
+    if (this.impactFlashes.length > 28) {
+      this.impactFlashes.shift();
+    }
+
+    // 3. 沿斩击方向喷射高速细长火花（刀锋切裂飞溅感）
+    const sparkCount = clamped >= 1.2 ? 8 : 6;
+    for (let i = 0; i < sparkCount; i++) {
+      const p = this.particlePool.acquire();
+      const spread = (Math.random() - 0.5) * 1.05;
+      const speed = (200 + Math.random() * 210) * clamped;
+      p.x = x + (Math.random() - 0.5) * 6;
+      p.y = y + (Math.random() - 0.5) * 6;
+      p.vx = Math.cos(baseAngle + spread) * speed;
+      p.vy = Math.sin(baseAngle + spread) * speed;
+      p.size = i < 2 ? 2.8 : 2.2;
+      p.length = 11 + Math.random() * 9;
+      p.color = i === 0 ? '#ffffff' : i === 1 ? '#fde047' : color;
+      p.life = 0.17 + Math.random() * 0.1;
+      p.maxLife = p.life;
+      p.gravity = 240;
+      p.drag = 0.89;
+      p.elongated = i < 4;
+    }
+
+    // 4. 扎实定向相机冲击（沿挥砍方向推震，不晃晕眼）
+    this.addDirectionalShake(dirX, dirY, Math.min(3.6, 2.35 * clamped));
+  }
+
+  /**
+   * 轻击火花（用于回声副击、圣环、召唤等辅助反馈）
    */
   public triggerLightHit(
     x: number,
     y: number,
     dirX: number,
     dirY: number,
-    color = '#38bdf8'
+    color = '#38bdf8',
+    intensity = 1
   ): void {
     const baseAngle = Math.atan2(dirY, dirX);
-    for (let i = 0; i < 3; i++) {
+    const clamped = Math.max(0.7, Math.min(1.6, intensity));
+
+    // 受击十字星芒（极短高光锚定命中点，清爽不遮词）
+    this.impactFlashes.push({
+      x,
+      y,
+      angle: baseAngle + (Math.random() - 0.5) * 0.45,
+      radius: 13 * clamped,
+      color,
+      life: 0.08,
+      maxLife: 0.08,
+    });
+    if (this.impactFlashes.length > 28) {
+      this.impactFlashes.shift();
+    }
+
+    const sparkCount = clamped >= 1.25 ? 6 : 4;
+    for (let i = 0; i < sparkCount; i++) {
       const p = this.particlePool.acquire();
-      const spread = (Math.random() - 0.5) * 1.1;
-      const speed = 130 + Math.random() * 110;
+      const spread = (Math.random() - 0.5) * 1.15;
+      const speed = (155 + Math.random() * 145) * clamped;
       p.x = x;
       p.y = y;
       p.vx = Math.cos(baseAngle + spread) * speed;
       p.vy = Math.sin(baseAngle + spread) * speed;
-      p.size = 2.5;
-      p.length = 6;
+      p.size = i === 0 ? 2.6 : 2.1;
+      p.length = 8 + Math.random() * 6;
       p.color = i === 0 ? '#ffffff' : color;
-      p.life = 0.16 + Math.random() * 0.08;
+      p.life = 0.14 + Math.random() * 0.08;
       p.maxLife = p.life;
-      p.gravity = 160;
-      p.drag = 0.9;
-      p.elongated = false;
+      p.gravity = 190;
+      p.drag = 0.89;
+      p.elongated = i < 2;
     }
+
+    // 极轻定向微震，让每一下击键更有“打实”手感而不晃眼
+    if (clamped >= 1) {
+      this.addDirectionalShake(dirX, dirY, Math.min(2.0, 1.05 * clamped));
+    }
+  }
+
+  /** Boss 词间空格衔接命中：紧凑星芒 + 小脉冲环 */
+  public triggerSpaceLinkHit(x: number, y: number, color = '#fde047'): void {
+    this.impactFlashes.push({
+      x,
+      y,
+      angle: Math.PI / 4,
+      radius: 20,
+      color,
+      life: 0.11,
+      maxLife: 0.11,
+    });
+    this.spawnShockwave(x, y, 36, color);
   }
 
   /**
@@ -165,11 +280,11 @@ export class JuiceManager {
     dirY: number,
     isElite: boolean
   ): void {
-    // 1. 顿帧 38ms（精英怪 50ms）
-    this.hitstopTimer = Math.max(this.hitstopTimer, isElite ? 0.05 : 0.038);
+    // 1. 顿帧 48ms（精英/Boss 68ms，拉出真正的斩断停顿感）
+    this.hitstopTimer = Math.max(this.hitstopTimer, isElite ? 0.068 : 0.048);
 
-    // 2. 定向屏震
-    this.addDirectionalShake(dirX, dirY, isElite ? 11 : 6.5);
+    // 2. 定向屏震（更强劲的处决冲击）
+    this.addDirectionalShake(dirX, dirY, isElite ? 14 : 9.2);
 
     // 3. 24~36 个细长条状高速粒子（强化爆裂冲击感）
     const count = isElite ? 36 : 24;
@@ -201,24 +316,33 @@ export class JuiceManager {
       x,
       y,
       angle: baseAngle,
-      radius: isElite ? 64 : 48,
+      radius: isElite ? 78 : 58,
       color: isElite ? '#fde047' : '#38bdf8',
       isElite,
-      life: 0.24,
-      maxLife: 0.24,
+      life: 0.25,
+      maxLife: 0.25,
     });
     this.slashes.push({
       x,
       y,
-      angle: baseAngle + (isElite ? 0.65 : -0.55),
-      radius: isElite ? 48 : 34,
+      angle: baseAngle + (isElite ? 0.72 : -0.62),
+      radius: isElite ? 58 : 42,
       color: isElite ? '#fb7185' : '#bae6fd',
       isElite,
-      life: 0.18,
-      maxLife: 0.18,
+      life: 0.19,
+      maxLife: 0.19,
     });
 
-    // 局部爆裂微环
+    // 局部爆裂微环 + 核心白闪星芒
+    this.impactFlashes.push({
+      x,
+      y,
+      angle: baseAngle,
+      radius: isElite ? 34 : 24,
+      color: isElite ? '#fde047' : '#38bdf8',
+      life: 0.12,
+      maxLife: 0.12,
+    });
     this.spawnShockwave(x, y, isElite ? 76 : 48, isElite ? '#fde047' : '#38bdf8');
 
     // 5. 地面像素溅射残痕（沿击飞方向散布，停留 2.5s 随尸体渐隐）
@@ -380,6 +504,14 @@ export class JuiceManager {
       }
     }
 
+    // 受击星芒更新
+    for (let i = this.impactFlashes.length - 1; i >= 0; i--) {
+      this.impactFlashes[i].life -= dt;
+      if (this.impactFlashes[i].life <= 0) {
+        this.impactFlashes.splice(i, 1);
+      }
+    }
+
     // 连锁闪电更新
     for (let i = this.lightnings.length - 1; i >= 0; i--) {
       this.lightnings[i].life -= dt;
@@ -524,6 +656,66 @@ export class JuiceManager {
         }
         ctx.drawImage(this.slashImg, -drawW / 2, -drawH / 2, drawW, drawH);
       }
+
+      // 叠加锐利居合白核斩线，让处决刀光更利落
+      ctx.filter = 'none';
+      const lineLen = s.radius * (1.55 + progress * 0.5);
+      const lineHalfH = Math.max(1.2, (s.isElite ? 4.2 : 3.0) * alpha);
+      ctx.globalAlpha = Math.min(1, alpha * 1.1);
+      ctx.fillStyle = s.color;
+      ctx.beginPath();
+      ctx.moveTo(-lineLen, 0);
+      ctx.lineTo(0, -lineHalfH * 1.5);
+      ctx.lineTo(lineLen, 0);
+      ctx.lineTo(0, lineHalfH * 1.5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(-lineLen * 0.85, 0);
+      ctx.lineTo(0, -lineHalfH * 0.65);
+      ctx.lineTo(lineLen * 0.85, 0);
+      ctx.lineTo(0, lineHalfH * 0.65);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 2.5 受击十字星芒闪光（lighter 叠加，纯白核心 + 武器色锋芒）
+    for (const f of this.impactFlashes) {
+      const alpha = Math.max(0, f.life / f.maxLife);
+      const progress = 1 - alpha;
+      const r = f.radius * (0.75 + progress * 0.55);
+      const thick = Math.max(1.2, 3.2 * alpha);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.translate(Math.round(f.x), Math.round(f.y));
+      ctx.rotate(f.angle);
+
+      ctx.globalAlpha = Math.min(1, alpha * 0.95);
+      ctx.fillStyle = f.color;
+      ctx.beginPath();
+      ctx.moveTo(-r, 0);
+      ctx.lineTo(0, -thick);
+      ctx.lineTo(r, 0);
+      ctx.lineTo(0, thick);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.65);
+      ctx.lineTo(thick * 0.85, 0);
+      ctx.lineTo(0, r * 0.65);
+      ctx.lineTo(-thick * 0.85, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.globalAlpha = Math.min(1, alpha * 1.15);
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(1.5, 3.6 * alpha), 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
@@ -603,6 +795,7 @@ export class JuiceManager {
     this.particlePool.clear();
     this.floatingTextPool.clear();
     this.slashes.length = 0;
+    this.impactFlashes.length = 0;
     this.lightnings.length = 0;
     this.shockwaves.length = 0;
     this.groundDecals.length = 0;

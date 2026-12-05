@@ -365,6 +365,12 @@ export class KeybrEngine {
     return this.unlockedWordPoolCache.length;
   }
 
+  /** 获取当前已解锁词库快照（供 Boss 小怪严格 3 字母筛选） */
+  public getUnlockedWords(): string[] {
+    this.rebuildWordPoolCache();
+    return [...this.unlockedWordPoolCache];
+  }
+
   /**
    * 严格去重抽词：当 excludeInitials 占满所有可用首字母时返回 null，绝不回退重复首字母
    */

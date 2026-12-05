@@ -1,0 +1,241 @@
+/**
+ * Boss 分裂技能 / 多词短语 / 空格路由的纯逻辑。
+ * 不依赖 DOM、Canvas 或引擎单例，便于用 node --test 直接验证。
+ */
+
+/** Boss 技能完整冷却（秒） */
+export const BOSS_SKILL_COOLDOWN_MAX = 14.0;
+/** Boss 刚刷出时的初始技能冷却（秒） */
+export const BOSS_SKILL_INITIAL_COOLDOWN = 8.5;
+/** 每次打错减少的 Boss 技能冷却（秒） */
+export const BOSS_MISTAKE_CD_PENALTY = 1.5;
+/** 减 CD / 施放后的短促高亮时长（秒） */
+export const BOSS_SKILL_FLASH_DURATION = 0.35;
+/** 同屏 Boss 分裂小怪存活上限 */
+export const BOSS_MINION_CAP = 6;
+/** 单次分裂最多召唤的小怪数量 */
+export const BOSS_SPLIT_COUNT = 3;
+/** 冰冻时 Boss 技能冷却推进倍率 */
+export const BOSS_SKILL_FROZEN_TICK_SCALE = 0.42;
+
+export interface BossPhraseOptions {
+  /** 当前已解锁词库（通常来自 KeybrEngine） */
+  words: readonly string[];
+  /** 当前已解锁字母 */
+  unlockedLetters: readonly string[];
+  /** 首词需要避开的首字母（同屏唯一） */
+  excludeInitials?: ReadonlySet<string>;
+  /** 尽量包含的薄弱键 */
+  weakestKey?: string | null;
+  /** 可注入随机源，便于测试确定性 */
+  random?: () => number;
+}
+
+export interface ThreeLetterWordOptions {
+  words: readonly string[];
+  unlockedLetters: readonly string[];
+  excludeInitials?: ReadonlySet<string>;
+  random?: () => number;
+}
+
+export type SpacebarAction = 'jam' | 'space' | 'emp';
+
+export interface SpacebarRouteInput {
+  /** 当前是否处于卡壳惩罚 */
+  jamActive: boolean;
+  /** 当前锁定目标（怪物或机关）的下一个字符是否为空格 */
+  lockedExpectsSpace: boolean;
+  /** 当前是否锁定任意目标 */
+  hasLock: boolean;
+  /** 未锁定时，场上是否有可见存活敌人正等待空格 */
+  visibleEnemyExpectsSpace: boolean;
+}
+
+export interface BossSkillTickResult {
+  cooldown: number;
+  cast: boolean;
+}
+
+function normalizeWord(word: string): string {
+  return word.toLowerCase().replace(/[^a-z]/g, '');
+}
+
+function pickRandom<T>(items: readonly T[], random: () => number): T {
+  return items[Math.min(items.length - 1, Math.floor(random() * items.length))];
+}
+
+function synthWord(
+  length: number,
+  unlockedLetters: readonly string[],
+  firstLetter: string | undefined,
+  includeLetter: string | null
+): string {
+  const letters =
+    unlockedLetters.length > 0 ? unlockedLetters.map((l) => l.toLowerCase()) : ['e'];
+  const chars: string[] = [];
+  if (firstLetter) chars.push(firstLetter);
+  if (includeLetter && !chars.includes(includeLetter)) chars.push(includeLetter);
+  while (chars.length < length) {
+    chars.push(letters[chars.length % letters.length]);
+  }
+  return chars.slice(0, length).join('');
+}
+
+/**
+ * 生成 Boss 阶段词：2~3 个已解锁单词以单个空格连接，总长 7~14。
+ * 首词避开 excludeInitials；有可用词时至少一词包含 weakestKey。
+ */
+export function buildBossPhrase(options: BossPhraseOptions): string {
+  const random = options.random ?? Math.random;
+  const unlocked = new Set(options.unlockedLetters.map((l) => l.toLowerCase()));
+  const excluded = new Set(
+    Array.from(options.excludeInitials ?? [], (l) => l.toLowerCase())
+  );
+  const weakestKey = options.weakestKey?.toLowerCase() ?? '';
+
+  const dict = Array.from(
+    new Set(
+      options.words
+        .map(normalizeWord)
+        .filter(
+          (word) =>
+            word.length >= 3 &&
+            word.length <= 5 &&
+            Array.from(word).every((ch) => unlocked.has(ch))
+        )
+    )
+  );
+
+  const firstPool = dict.filter((word) => !excluded.has(word[0]));
+
+  for (let attempt = 0; attempt < 48; attempt++) {
+    const wantThree = attempt < 24 ? random() < 0.5 : attempt % 2 === 1;
+    const count = wantThree ? 3 : 2;
+    const maxLen = wantThree ? 4 : 5;
+    const chosen: string[] = [];
+    let total = 0;
+    let hasWeakest = weakestKey === '';
+
+    for (let i = 0; i < count; i++) {
+      const isFirst = i === 0;
+      const remaining = count - i - 1;
+      const pool = dict.filter(
+        (word) =>
+          word.length >= 3 &&
+          word.length <= maxLen &&
+          (!isFirst || !excluded.has(word[0]))
+      );
+
+      let candidates = pool.filter((word) => {
+        const separator = i > 0 ? 1 : 0;
+        const nextTotal = total + separator + word.length;
+        const minProjected = nextTotal + remaining * (1 + 3);
+        return nextTotal <= 14 && minProjected <= 14;
+      });
+
+      if (!hasWeakest && weakestKey) {
+        const focused = candidates.filter((word) => word.includes(weakestKey));
+        if (focused.length > 0) candidates = focused;
+      }
+
+      if (candidates.length === 0) break;
+
+      const word = pickRandom(candidates, random);
+      chosen.push(word);
+      total += (i > 0 ? 1 : 0) + word.length;
+      hasWeakest = hasWeakest || (weakestKey ? word.includes(weakestKey) : true);
+    }
+
+    if (chosen.length === count && total >= 7 && total <= 14 && hasWeakest) {
+      return chosen.join(' ');
+    }
+  }
+
+  // 词典无法组成合规短语时，用已解锁字母合成两个 3 字母词。
+  const allowedFirst =
+    options.unlockedLetters.find((l) => !excluded.has(l.toLowerCase())) ??
+    options.unlockedLetters[0];
+  const fallbackFirst = firstPool[0] ?? synthWord(3, options.unlockedLetters, allowedFirst, null);
+  const weakLetter =
+    weakestKey && unlocked.has(weakestKey) ? weakestKey : null;
+  const fallbackSecond = synthWord(3, options.unlockedLetters, undefined, weakLetter);
+  return `${fallbackFirst} ${fallbackSecond}`;
+}
+
+/**
+ * 严格挑选 3 字母小怪词，且首字母不在 excludeInitials。
+ * 词库无可用项时用已解锁字母合成；所有已解锁首字母都占用时返回 null。
+ */
+export function pickThreeLetterWord(
+  options: ThreeLetterWordOptions
+): string | null {
+  const random = options.random ?? Math.random;
+  const unlocked = new Set(options.unlockedLetters.map((l) => l.toLowerCase()));
+  const excluded = new Set(
+    Array.from(options.excludeInitials ?? [], (l) => l.toLowerCase())
+  );
+
+  const pool = Array.from(
+    new Set(
+      options.words
+        .map(normalizeWord)
+        .filter(
+          (word) =>
+            word.length === 3 &&
+            Array.from(word).every((ch) => unlocked.has(ch)) &&
+            !excluded.has(word[0])
+        )
+    )
+  );
+  if (pool.length > 0) {
+    return pickRandom(pool, random);
+  }
+
+  const letters = options.unlockedLetters.map((l) => l.toLowerCase());
+  const first = letters.find((letter) => !excluded.has(letter));
+  if (!first) return null;
+
+  const rest = letters.filter((letter) => letter !== first);
+  const second = rest[0] ?? first;
+  const third = rest[1] ?? rest[0] ?? first;
+  return `${first}${second}${third}`;
+}
+
+/** 打错惩罚：扣减 Boss 剩余技能 CD，最低钳制到 0。 */
+export function applyBossSkillMistakePenalty(
+  cooldown: number,
+  penalty = BOSS_MISTAKE_CD_PENALTY
+): number {
+  return Math.max(0, cooldown - penalty);
+}
+
+/**
+ * 推进 Boss 技能冷却；归零时返回 cast=true 并把冷却重置为满 CD。
+ * 冰冻状态下按 BOSS_SKILL_FROZEN_TICK_SCALE 倍速推进。
+ */
+export function tickBossSkillCooldown(
+  cooldown: number,
+  maxCooldown: number,
+  dt: number,
+  frozen: boolean
+): BossSkillTickResult {
+  const scale = frozen ? BOSS_SKILL_FROZEN_TICK_SCALE : 1;
+  const next = Math.max(0, cooldown - dt * scale);
+  if (next <= 0) {
+    return { cooldown: maxCooldown, cast: true };
+  }
+  return { cooldown: next, cast: false };
+}
+
+/**
+ * 空格键优先级：卡壳 > 当前目标等待空格 > 未锁定时重新锁定等待空格的敌人 > EMP。
+ */
+export function resolveSpacebarAction(input: SpacebarRouteInput): SpacebarAction {
+  if (input.lockedExpectsSpace) {
+    return input.jamActive ? 'jam' : 'space';
+  }
+  if (!input.hasLock && input.visibleEnemyExpectsSpace) {
+    return input.jamActive ? 'jam' : 'space';
+  }
+  return 'emp';
+}

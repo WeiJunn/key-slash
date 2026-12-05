@@ -4,10 +4,12 @@
  */
 export class AudioManager {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
   private muted = false;
   private noiseBuffer: AudioBuffer | null = null;
 
-  /** 按需初始化 AudioContext（浏览器要求用户手势触发） */
+  /** 按需初始化 AudioContext（浏览器要求用户手势触发），并挂载总线压限器防止连击爆音 */
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
     if (!this.ctx) {
@@ -17,11 +19,86 @@ export class AudioManager {
           .webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 0.92;
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.setValueAtTime(-12, this.ctx.currentTime);
+      this.compressor.knee.setValueAtTime(18, this.ctx.currentTime);
+      this.compressor.ratio.setValueAtTime(6, this.ctx.currentTime);
+      this.compressor.attack.setValueAtTime(0.003, this.ctx.currentTime);
+      this.compressor.release.setValueAtTime(0.09, this.ctx.currentTime);
+      this.masterGain.connect(this.compressor);
+      this.compressor.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
     return this.ctx;
+  }
+
+  /** 获取带压限的总线输出节点 */
+  private getOutputNode(ctx: AudioContext): AudioNode {
+    return this.masterGain ?? ctx.destination;
+  }
+
+  /** 五声音阶连击音高倍率 + ±2% 拟真微扰，连打流畅悦耳不刺耳 */
+  private getComboPitchMult(combo: number): number {
+    const pentatonic = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
+    const step = Math.min(pentatonic.length - 1, Math.floor(Math.max(0, combo) / 2));
+    const semitone = pentatonic[step] * 0.55;
+    const jitter = 1 + (Math.random() - 0.5) * 0.04;
+    return Math.pow(2, semitone / 12) * jitter;
+  }
+
+  /** 极短瞬态打击点击 + 扎实低中频砍击重锤，赋予每一刀真实的物理力道 */
+  private playHitTransient(
+    ctx: AudioContext,
+    out: AudioNode,
+    now: number,
+    bodyFreq: number,
+    volume: number
+  ): void {
+    // 1) 低中频入肉重锤（力道核心：快速下潜到 52Hz）
+    const punch = ctx.createOscillator();
+    const pGain = ctx.createGain();
+    punch.type = 'sine';
+    punch.frequency.setValueAtTime(Math.max(130, bodyFreq * 0.85), now);
+    punch.frequency.exponentialRampToValueAtTime(48, now + 0.068);
+    pGain.gain.setValueAtTime(volume * 1.45, now);
+    pGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    punch.connect(pGain);
+    pGain.connect(out);
+    punch.start(now);
+    punch.stop(now + 0.08);
+
+    // 2) 中频刀锋切入瞬态
+    const thump = ctx.createOscillator();
+    const tGain = ctx.createGain();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(bodyFreq, now);
+    thump.frequency.exponentialRampToValueAtTime(Math.max(60, bodyFreq * 0.34), now + 0.042);
+    tGain.gain.setValueAtTime(volume * 0.95, now);
+    tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.046);
+    thump.connect(tGain);
+    tGain.connect(out);
+    thump.start(now);
+    thump.stop(now + 0.05);
+
+    // 3) 高频脆裂切口噪声
+    const click = ctx.createBufferSource();
+    click.buffer = this.getNoiseBuffer(ctx);
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(2900, now);
+    hp.Q.value = 1.25;
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(volume * 0.88, now);
+    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
+    click.connect(hp);
+    hp.connect(cGain);
+    cGain.connect(out);
+    click.start(now);
+    click.stop(now + 0.032);
   }
 
   /** 生成缓存白噪声 Buffer（用于斩击/爆裂/卡壳音效） */
@@ -167,60 +244,70 @@ export class AudioManager {
 
   /**
    * 肉鸽实战 - 击杀/处决分层音效
-   * 1) 低频重击（Sub-bass）
-   * 2) 高频斩击/爆裂噪声
+   * 1) 瞬态爆点（切入脆响）
+   * 2) 低频重击（Sub-bass）
+   * 3) 高频斩击/爆裂噪声
+   * 4) 金属斩铁泛音（精英/Boss 叠加五度共鸣）
    */
   public playKillExecution(isElite = false): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const out = this.getOutputNode(ctx);
     const now = ctx.currentTime;
 
-    // 层 1：Sub-bass 低频重击
+    // 层 0：强力入肉脆裂瞬态
+    this.playHitTransient(ctx, out, now, isElite ? 280 : 230, isElite ? 0.28 : 0.21);
+
+    // 层 1：Sub-bass 低频重击（深沉下潜到 28Hz，拉满斩断分量）
     const subOsc = ctx.createOscillator();
     const subGain = ctx.createGain();
     subOsc.type = 'sine';
-    subOsc.frequency.setValueAtTime(isElite ? 150 : 125, now);
-    subOsc.frequency.exponentialRampToValueAtTime(34, now + (isElite ? 0.24 : 0.17));
+    subOsc.frequency.setValueAtTime(isElite ? 178 : 148, now);
+    subOsc.frequency.exponentialRampToValueAtTime(28, now + (isElite ? 0.28 : 0.21));
 
-    subGain.gain.setValueAtTime(isElite ? 0.34 : 0.25, now);
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + (isElite ? 0.26 : 0.19));
+    subGain.gain.setValueAtTime(isElite ? 0.42 : 0.32, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + (isElite ? 0.3 : 0.23));
 
     subOsc.connect(subGain);
-    subGain.connect(ctx.destination);
+    subGain.connect(out);
     subOsc.start(now);
-    subOsc.stop(now + 0.28);
+    subOsc.stop(now + 0.29);
 
     // 层 2：斩击/爆裂滤波噪声
     const noise = ctx.createBufferSource();
     noise.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(isElite ? 2600 : 2000, now);
+    filter.frequency.setValueAtTime(isElite ? 3100 : 2300, now);
     filter.frequency.exponentialRampToValueAtTime(420, now + 0.14);
-    filter.Q.value = 1.6;
+    filter.Q.value = 1.5;
 
     const noiseGain = ctx.createGain();
-    noiseGain.gain.setValueAtTime(isElite ? 0.22 : 0.16, now);
-    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    noiseGain.gain.setValueAtTime(isElite ? 0.24 : 0.17, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
 
     noise.connect(filter);
     filter.connect(noiseGain);
-    noiseGain.connect(ctx.destination);
+    noiseGain.connect(out);
     noise.start(now);
-    noise.stop(now + 0.16);
+    noise.stop(now + 0.17);
 
-    // 层 3：清脆金属斩铁泛音（拉升《死亡细胞》级利落斩击爽感）
-    const metal = ctx.createOscillator();
-    const metalGain = ctx.createGain();
-    metal.type = 'triangle';
-    metal.frequency.setValueAtTime(isElite ? 1680 : 1320, now);
-    metal.frequency.exponentialRampToValueAtTime(isElite ? 2640 : 1980, now + 0.085);
-    metalGain.gain.setValueAtTime(isElite ? 0.12 : 0.085, now);
-    metalGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-    metal.connect(metalGain);
-    metalGain.connect(ctx.destination);
-    metal.start(now);
-    metal.stop(now + 0.11);
+    // 层 3：清脆金属斩铁泛音（精英/Boss 叠加五度泛音共鸣）
+    const metalFreqs = isElite ? [1680, 2520] : [1380];
+    metalFreqs.forEach((f, idx) => {
+      const t = now + idx * 0.018;
+      const metal = ctx.createOscillator();
+      const metalGain = ctx.createGain();
+      metal.type = 'triangle';
+      metal.frequency.setValueAtTime(f, t);
+      metal.frequency.exponentialRampToValueAtTime(f * 1.48, t + 0.09);
+      metalGain.gain.setValueAtTime(isElite ? 0.11 : 0.085, t);
+      metalGain.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+      metal.connect(metalGain);
+      metalGain.connect(out);
+      metal.start(t);
+      metal.stop(t + 0.12);
+    });
   }
 
   /** 肉鸽实战 - Shift 切换主副武器机械咔哒音 */
@@ -247,16 +334,19 @@ export class AudioManager {
   private lastOrbitSoundMs = 0;
   private lastCoinSoundMs = 0;
 
-  /** 肉鸽实战 - 全 14 把武器的差异化轻击 / 挥砍剑气音效（音高随连击微升） */
+  /** 肉鸽实战 - 全武器差异化轻击 / 挥砍剑气音效（五声音阶连击上行 + 瞬态切入感） */
   public playWeaponLightHit(style: string, combo: number): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const out = this.getOutputNode(ctx);
     const now = ctx.currentTime;
-    const semitone = Math.min(combo, 24) * 0.45;
-    const pitchMult = Math.pow(2, semitone / 12);
+    const pitchMult = this.getComboPitchMult(combo);
+
+    // 统一叠加扎实入肉瞬态，让每一下敲击都有真实挥砍重量
+    this.playHitTransient(ctx, out, now, 195 * Math.min(1.22, pitchMult), 0.145);
 
     if (style === 'blade_wave' || style === 'crystal_katana' || style === 'earth_greatsword') {
-      // 挥砍剑气 / 晶蟹太刀 / 裂地重剑：破风剑气噪声扫频 + 金属剑鸣泛音
+      // 挥砍剑气 / 晶蟹太刀 / 裂地重剑：厚重劈砍低频 + 破风撕裂噪声 + 金属剑鸣
       const isHeavy = style === 'earth_greatsword';
       const isCrystal = style === 'crystal_katana';
 
@@ -264,27 +354,44 @@ export class AudioManager {
       noise.buffer = this.getNoiseBuffer(ctx);
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.Q.value = isHeavy ? 1.2 : 2.2;
-      filter.frequency.setValueAtTime((isHeavy ? 1500 : 2900) * pitchMult, now);
-      filter.frequency.exponentialRampToValueAtTime(isHeavy ? 280 : 620, now + (isHeavy ? 0.12 : 0.085));
+      filter.Q.value = isHeavy ? 1.1 : 1.75;
+      filter.frequency.setValueAtTime((isHeavy ? 1600 : 3200) * pitchMult, now);
+      filter.frequency.exponentialRampToValueAtTime(isHeavy ? 240 : 460, now + (isHeavy ? 0.13 : 0.105));
       const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(isHeavy ? 0.18 : 0.14, now);
-      nGain.gain.exponentialRampToValueAtTime(0.001, now + (isHeavy ? 0.13 : 0.09));
+      nGain.gain.setValueAtTime(isHeavy ? 0.22 : 0.185, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + (isHeavy ? 0.14 : 0.115));
       noise.connect(filter);
       filter.connect(nGain);
-      nGain.connect(ctx.destination);
+      nGain.connect(out);
       noise.start(now);
-      noise.stop(now + 0.14);
+      noise.stop(now + 0.15);
+
+      // 额外劈砍低中频沉重感（230Hz -> 68Hz），避免只有高频发飘
+      const cleaveBody = ctx.createOscillator();
+      const cbGain = ctx.createGain();
+      cleaveBody.type = 'sawtooth';
+      const cbLp = ctx.createBiquadFilter();
+      cbLp.type = 'lowpass';
+      cbLp.frequency.setValueAtTime(520, now);
+      cleaveBody.frequency.setValueAtTime((isHeavy ? 180 : 230) * Math.min(1.15, pitchMult), now);
+      cleaveBody.frequency.exponentialRampToValueAtTime(64, now + 0.085);
+      cbGain.gain.setValueAtTime(isHeavy ? 0.16 : 0.115, now);
+      cbGain.gain.exponentialRampToValueAtTime(0.001, now + 0.092);
+      cleaveBody.connect(cbLp);
+      cbLp.connect(cbGain);
+      cbGain.connect(out);
+      cleaveBody.start(now);
+      cleaveBody.stop(now + 0.1);
 
       const bladeOsc = ctx.createOscillator();
       const bladeGain = ctx.createGain();
       bladeOsc.type = isCrystal ? 'sine' : 'triangle';
-      bladeOsc.frequency.setValueAtTime((isCrystal ? 1850 : isHeavy ? 320 : 1280) * pitchMult, now);
-      bladeOsc.frequency.exponentialRampToValueAtTime(isCrystal ? 920 : isHeavy ? 95 : 440, now + 0.085);
+      bladeOsc.frequency.setValueAtTime((isCrystal ? 1750 : isHeavy ? 310 : 1180) * pitchMult, now);
+      bladeOsc.frequency.exponentialRampToValueAtTime(isCrystal ? 880 : isHeavy ? 90 : 420, now + 0.085);
       bladeGain.gain.setValueAtTime(isHeavy ? 0.16 : 0.095, now);
       bladeGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
       bladeOsc.connect(bladeGain);
-      bladeGain.connect(ctx.destination);
+      bladeGain.connect(out);
       bladeOsc.start(now);
       bladeOsc.stop(now + 0.1);
       return;
@@ -697,25 +804,163 @@ export class AudioManager {
     });
   }
 
-  /** 肉鸽实战 - 武器卡壳（敲错惩罚） */
+  /** 肉鸽实战 - 武器卡壳（机械卡膛双短音 + 低通阻尼，清晰不刺耳） */
   public playWeaponJam(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const out = this.getOutputNode(ctx);
     const now = ctx.currentTime;
 
     const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
     const gain = ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.setValueAtTime(95, now + 0.045);
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(165, now);
+    osc.frequency.setValueAtTime(102, now + 0.042);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(620, now);
 
-    gain.gain.setValueAtTime(0.11, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(out);
     osc.start(now);
-    osc.stop(now + 0.13);
+    osc.stop(now + 0.12);
+
+    const clack = ctx.createBufferSource();
+    clack.buffer = this.getNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(900, now);
+    bp.Q.value = 2.4;
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(0.09, now);
+    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+    clack.connect(bp);
+    bp.connect(cGain);
+    cGain.connect(out);
+    clack.start(now);
+    clack.stop(now + 0.05);
+  }
+
+  /** Boss 词间空格衔接命中：清脆换气双音 */
+  public playSpaceLink(combo: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime;
+    const pitchMult = this.getComboPitchMult(combo);
+
+    this.playHitTransient(ctx, out, now, 260, 0.11);
+    [740, 1110].forEach((f, idx) => {
+      const t = now + idx * 0.024;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f * pitchMult, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.18 * pitchMult, t + 0.065);
+      gain.gain.setValueAtTime(0.09, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.08);
+    });
+  }
+
+  /** Boss 分裂召唤技能音效：深沉低鸣 + 诡异增四度上扬 */
+  public playBossSummon(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime;
+
+    const sub = ctx.createOscillator();
+    const sGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(95, now);
+    sub.frequency.exponentialRampToValueAtTime(42, now + 0.32);
+    sGain.gain.setValueAtTime(0.28, now);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    sub.connect(sGain);
+    sGain.connect(out);
+    sub.start(now);
+    sub.stop(now + 0.36);
+
+    [311.13, 440, 622.25].forEach((f, idx) => {
+      const t = now + idx * 0.04;
+      const osc = ctx.createOscillator();
+      const lp = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.15, t + 0.18);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(1600, t);
+      gain.gain.setValueAtTime(0.075, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.22);
+    });
+  }
+
+  /** 打错惩罚减少 Boss 技能 CD 的短促警示金属音 */
+  public playBossCdPenalty(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime + 0.03;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(780, now + 0.075);
+    gain.gain.setValueAtTime(0.085, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  /** 辟邪珠荡魔净化：清亮钟磬和弦 + 低频荡魔气浪 */
+  public playWardingPurify(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime;
+
+    const sub = ctx.createOscillator();
+    const sGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(160, now);
+    sub.frequency.exponentialRampToValueAtTime(52, now + 0.24);
+    sGain.gain.setValueAtTime(0.24, now);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    sub.connect(sGain);
+    sGain.connect(out);
+    sub.start(now);
+    sub.stop(now + 0.28);
+
+    [587.33, 880, 1174.66, 1760].forEach((f, idx) => {
+      const t = now + idx * 0.028;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t);
+      gain.gain.setValueAtTime(0.095, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.28);
+    });
   }
 
   /** 肉鸽实战 - 空格 EMP 震荡波 */

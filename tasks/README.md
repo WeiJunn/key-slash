@@ -11,6 +11,7 @@
 - [004 · 战斗 HUD 收敛](./004-combat-hud-simplification.md) — 已自测
 - [005 · 敌人状态标记视觉收敛](./005-enemy-state-visual-refinement.md) — 已自测
 - [006 · GitHub Pages 自动构建与部署](./006-github-pages-deploy.md) — 已上线
+- [007 · Boss 分裂技能、空格连词与打错减 CD 惩罚](./007-boss-split-skill-and-mistake-cd.md) — 已完成 / 已自测
 
 ## 约定
 

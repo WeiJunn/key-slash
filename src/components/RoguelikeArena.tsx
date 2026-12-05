@@ -35,6 +35,7 @@ const INITIAL_HUD: HudSnapshot = {
   jamRemaining: 0,
   empUnlocked: false,
   empCooldownRatio: 0,
+  screenClearCharges: 0,
   slowMoActive: false,
   weakestKey: 'e',
   flow: 0,
@@ -107,6 +108,7 @@ export const RoguelikeArena: React.FC<RoguelikeArenaProps> = ({
   const showCombatIndicators =
     hud.slowMoActive ||
     hud.jamRemaining > 0 ||
+    hud.screenClearCharges > 0 ||
     (hud.empUnlocked && hud.empCooldownRatio <= 0);
 
   return (
@@ -240,8 +242,15 @@ export const RoguelikeArena: React.FC<RoguelikeArenaProps> = ({
                   ⚠️ 卡壳 {hud.jamRemaining.toFixed(2)}s
                 </span>
               )}
-              {hud.empUnlocked && hud.empCooldownRatio <= 0 && (
-                <span className="indicator-badge emp ready">💥 [SPACE] EMP</span>
+              {hud.screenClearCharges > 0 ? (
+                <span className="indicator-badge emp ready">
+                  🌟 [SPACE] 全屏清屏 ×{hud.screenClearCharges}
+                </span>
+              ) : (
+                hud.empUnlocked &&
+                hud.empCooldownRatio <= 0 && (
+                  <span className="indicator-badge emp ready">💥 [SPACE] EMP</span>
+                )
               )}
             </div>
           )}
