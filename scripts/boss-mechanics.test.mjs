@@ -6,6 +6,8 @@ import {
   BOSS_SKILL_COOLDOWN_MAX,
   BOSS_SKILL_INITIAL_COOLDOWN,
   buildBossPhrase,
+  getWaveConfig,
+  pickShortMissileWord,
   pickThreeLetterWord,
   resolveSpacebarAction,
   tickBossSkillCooldown,
@@ -196,4 +198,79 @@ test('Spacebar routing consumes spaces before EMP but still allows EMP otherwise
     }),
     'emp'
   );
+});
+
+test('endless wave config scales quota, boss phases, cooldowns and missiles', () => {
+  assert.deepEqual(getWaveConfig(1), {
+    quota: 10,
+    bossPhases: 3,
+    bossSkillCooldownMax: 14,
+    bossSkillInitialCooldown: 8.5,
+    missileCount: 2,
+  });
+  assert.equal(getWaveConfig(2).quota, 14);
+  assert.equal(getWaveConfig(3).quota, 18);
+  assert.equal(getWaveConfig(7).quota, 34);
+  assert.equal(getWaveConfig(20).quota, 34);
+  assert.equal(getWaveConfig(3).bossPhases, 4);
+  assert.equal(getWaveConfig(5).bossPhases, 5);
+  assert.equal(getWaveConfig(99).bossPhases, 5);
+  assert.ok(Math.abs(getWaveConfig(3).bossSkillCooldownMax - 11.8) < 1e-9);
+  assert.equal(getWaveConfig(6).bossSkillCooldownMax, 8.5);
+  assert.ok(Math.abs(getWaveConfig(3).bossSkillInitialCooldown - 7.1) < 1e-9);
+  assert.equal(getWaveConfig(7).bossSkillInitialCooldown, 4.5);
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6].map((wave) => getWaveConfig(wave).missileCount),
+    [2, 2, 3, 3, 3, 3]
+  );
+});
+
+test('short missile picker returns 2-3 unlocked letters with free initials', () => {
+  const random = seededRandom(17);
+  const dictionary = CLEAN_WORD_LIST.filter(
+    (word) => word.length >= 2 && word.length <= 3
+  );
+  for (let i = 0; i < 400; i++) {
+    const unlocked = INITIAL_LETTERS.slice(0, 2 + (i % 5));
+    const occupied = new Set(unlocked.filter(() => random() < 0.45));
+    const word = pickShortMissileWord({
+      words: dictionary,
+      unlockedLetters: unlocked,
+      excludeInitials: occupied,
+      random,
+    });
+    if (word === null) {
+      assert.ok(
+        unlocked.every((letter) => occupied.has(letter)),
+        'null only when every unlocked initial is occupied'
+      );
+      continue;
+    }
+    assert.ok(word.length >= 2 && word.length <= 3, `length 2-3: ${word}`);
+    assert.ok(!occupied.has(word[0]), `initial not occupied: ${word}`);
+    for (const ch of word) {
+      assert.ok(unlocked.includes(ch), `unlocked letter only: ${word}`);
+    }
+  }
+});
+
+test('short missile picker synthesizes a short fallback and can return null', () => {
+  const fallback = pickShortMissileWord({
+    words: ['ten'],
+    unlockedLetters: INITIAL_LETTERS,
+    excludeInitials: new Set(['t']),
+    random: () => 0.2,
+  });
+  assert.ok(fallback.length >= 2 && fallback.length <= 3);
+  assert.notEqual(fallback[0], 't');
+  for (const ch of fallback) {
+    assert.ok(INITIAL_LETTERS.includes(ch));
+  }
+
+  const impossible = pickShortMissileWord({
+    words: [],
+    unlockedLetters: ['e', 'n'],
+    excludeInitials: new Set(['e', 'n']),
+  });
+  assert.equal(impossible, null);
 });

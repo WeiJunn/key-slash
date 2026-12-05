@@ -31,7 +31,6 @@ const INITIAL_HUD: HudSnapshot = {
   wpm: 35,
   accuracy: 100,
   elapsedSec: 0,
-  timeLeft: 240,
   jamRemaining: 0,
   empUnlocked: false,
   empCooldownRatio: 0,
@@ -130,8 +129,8 @@ export const RoguelikeArena: React.FC<RoguelikeArenaProps> = ({
               ))}
             </div>
             <div className="hud-timer">
-              <span className="hud-stat-label">时间</span>
-              <strong>{formatTime(hud.timeLeft)}</strong>
+              <span className="hud-stat-label">生存</span>
+              <strong>{formatTime(hud.elapsedSec)}</strong>
             </div>
           </div>
 

@@ -8,9 +8,10 @@ import {
   BOSS_MINION_CAP,
   BOSS_SKILL_COOLDOWN_MAX,
   BOSS_SKILL_FLASH_DURATION,
-  BOSS_SKILL_INITIAL_COOLDOWN,
   BOSS_SPLIT_COUNT,
   buildBossPhrase,
+  getWaveConfig,
+  pickShortMissileWord,
   pickThreeLetterWord,
   resolveSpacebarAction,
   tickBossSkillCooldown,
@@ -53,6 +54,7 @@ import {
   SkillId,
   WeaponDefinition,
   WeaponStage,
+  WavePhase,
   XpOrb,
 } from './types';
 import {
@@ -65,8 +67,8 @@ export interface RoguelikeCallbacks {
   onGameOver: (report: GameOverReport) => void;
 }
 
-const RUN_DURATION_SEC = 240;
-const FINAL_BOSS_SEC = 180;
+const BOSS_INTRO_DURATION = 1.4;
+const BOSS_CAST_ANIM_DURATION = 0.62;
 
 interface RunLetterBucket {
   hits: number;
@@ -118,6 +120,7 @@ const ENEMY_ACCENT_COLORS: Record<EnemyKind, string> = {
   rat: '#f59e0b',
   mimic: '#fde047',
   elite: '#f43f5e',
+  boss_wizard: '#c084fc',
 };
 
 const NORMAL_ENEMY_DRAW_SIZES: Record<Exclude<EnemyKind, 'elite'>, number> = {
@@ -131,6 +134,7 @@ const NORMAL_ENEMY_DRAW_SIZES: Record<Exclude<EnemyKind, 'elite'>, number> = {
   bat: 112,
   rat: 92,
   mimic: 280,
+  boss_wizard: 280,
 };
 
 /** 从实际序列帧的 alpha 包围盒测得，只用于视觉标记，不参与碰撞判定 */
@@ -156,6 +160,12 @@ const ENEMY_VISUAL_PROFILES: Record<EnemyKind, EnemyVisualProfile> = {
   rat: { width: 0.8429, height: 0.2857, centerX: -0.0357, centerY: 0 },
   mimic: { width: 0.3219, height: 0.2329, centerX: 0.0377, centerY: -0.0479 },
   elite: { width: 0.22, height: 0.25, centerX: 0.03, centerY: 0.02 },
+  boss_wizard: {
+    width: 0.228,
+    height: 0.416,
+    centerX: 0.046,
+    centerY: -0.04,
+  },
 };
 
 const DEFAULT_FACING_LEFT = new Set<EnemyKind>([
@@ -521,6 +531,48 @@ export class RoguelikeGame {
     loop: false,
   });
 
+  // 巨型 Evil Wizard 2 Boss（LuizMelo CC0，250×250 单帧，默认朝右）
+  public readonly bossWizardIdleSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/evil-wizard-2/idle.png',
+    frameWidth: 250,
+    frameHeight: 250,
+    frameCount: 8,
+    fps: 9,
+    loop: true,
+  });
+  public readonly bossWizardRunSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/evil-wizard-2/run.png',
+    frameWidth: 250,
+    frameHeight: 250,
+    frameCount: 8,
+    fps: 10,
+    loop: true,
+  });
+  public readonly bossWizardAttackSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/evil-wizard-2/attack1.png',
+    frameWidth: 250,
+    frameHeight: 250,
+    frameCount: 8,
+    fps: 13,
+    loop: false,
+  });
+  public readonly bossWizardHitSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/evil-wizard-2/hit.png',
+    frameWidth: 250,
+    frameHeight: 250,
+    frameCount: 3,
+    fps: 16,
+    loop: false,
+  });
+  public readonly bossWizardDeathSprite = new SpriteAnimator({
+    src: '/assets/third-party/luizmelo/evil-wizard-2/death.png',
+    frameWidth: 250,
+    frameHeight: 250,
+    frameCount: 7,
+    fps: 10,
+    loop: false,
+  });
+
   // 真实 CC0 / 开源像素弹道、特效与旋转金币贴图
   private readonly fxFireballImg = new Image();
   private readonly fxMagicOrbImg = new Image();
@@ -566,15 +618,17 @@ export class RoguelikeGame {
   // 单局进度、波次、自动技能与心流进化
   private level = 1;
   private wave = 1;
-  private nextWaveSec = 30;
-  private nextHordeSec = 60;
-  private hordeCycle = 0;
+  private wavePhase: WavePhase = 'spawning';
+  private waveQuota = getWaveConfig(1).quota;
+  private waveSpawnedCount = 0;
+  private bossIntroTimer = 0;
+  private bossIntroX = 0;
+  private bossIntroY = 0;
   private xp = 0;
   private xpToNext = 130;
   private flow = 0;
   private flowTarget = 100;
   private weaponStage: WeaponStage = 0;
-  private finalBossSpawned = false;
   private autoSkillCursor = 0;
   private skillLevels = new Map<SkillId, number>();
   private activeFusions = new Set<FusionId>();
@@ -604,8 +658,6 @@ export class RoguelikeGame {
 
   // 刷怪器、互动机关与技能计时
   private spawnTimer = 0.6;
-  private eliteSpawnTimer = 11;
-  private randomBossTimer = 15;
   private propSpawnTimer = 11;
   private propNextIsBarrel = true;
   private mimicSpawnTimer = 18;
@@ -723,6 +775,8 @@ export class RoguelikeGame {
         return isTakingHit ? this.ratHitSprite : this.ratSprite;
       case 'mimic':
         return isTakingHit ? this.mimicHitSprite : this.mimicSprite;
+      case 'boss_wizard':
+        return isTakingHit ? this.bossWizardHitSprite : this.bossWizardIdleSprite;
     }
   }
 
@@ -750,6 +804,8 @@ export class RoguelikeGame {
         return this.ratDeathSprite;
       case 'mimic':
         return this.mimicDeathSprite;
+      case 'boss_wizard':
+        return this.bossWizardDeathSprite;
     }
   }
 
@@ -758,7 +814,7 @@ export class RoguelikeGame {
     isElite: boolean,
     isBoss: boolean
   ): number {
-    if (isBoss) return 210;
+    if (isBoss || kind === 'boss_wizard') return 280;
     if (isElite || kind === 'elite') return 156;
     return NORMAL_ENEMY_DRAW_SIZES[kind];
   }
@@ -780,6 +836,7 @@ export class RoguelikeGame {
   }
 
   private getEnemyDeathDuration(kind: EnemyKind, isElite: boolean): number {
+    if (kind === 'boss_wizard') return 0.7;
     if (isElite || kind === 'elite') return 0.56;
     if (kind === 'slime') return 0.82;
     if (kind === 'mimic') return 0.64;
@@ -830,15 +887,17 @@ export class RoguelikeGame {
 
     this.level = 1;
     this.wave = 1;
-    this.nextWaveSec = 30;
-    this.nextHordeSec = 60;
-    this.hordeCycle = 0;
+    this.wavePhase = 'spawning';
+    this.waveQuota = getWaveConfig(1).quota;
+    this.waveSpawnedCount = 0;
+    this.bossIntroTimer = 0;
+    this.bossIntroX = this.width / 2;
+    this.bossIntroY = this.height / 2;
     this.xp = 0;
     this.xpToNext = 130;
     this.flow = 0;
     this.flowTarget = 100;
     this.weaponStage = 0;
-    this.finalBossSpawned = false;
     this.autoSkillCursor = 0;
     this.skillLevels.clear();
     this.activeFusions.clear();
@@ -867,8 +926,6 @@ export class RoguelikeGame {
     this.dungeonBg.reset();
 
     this.spawnTimer = 0.4;
-    this.eliteSpawnTimer = 10;
-    this.randomBossTimer = 12 + Math.random() * 14;
     this.propSpawnTimer = 11;
     this.propNextIsBarrel = true;
     this.mimicSpawnTimer = 18;
@@ -889,7 +946,7 @@ export class RoguelikeGame {
 
     // 开局立即刷出 3 只初始怪物，无需干等
     for (let i = 0; i < 3; i++) {
-      this.spawnEnemy(false);
+      if (this.spawnEnemy(false)) this.waveSpawnedCount += 1;
     }
 
     this.emitHud(true);
@@ -1254,7 +1311,7 @@ export class RoguelikeGame {
       1.05
     );
 
-    // 打错惩罚：当场上有存活 Boss 时，立即扣减其分裂技能剩余 CD。
+    // 打错惩罚：当场上有存活 Boss 时，立即扣减其下一次技能剩余 CD。
     const boss = this.enemies.find(
       (e) => e.alive && e.isBoss && e.bossSkillCooldown !== undefined
     );
@@ -1620,6 +1677,26 @@ export class RoguelikeGame {
       this.lockedEnemyId = null;
     }
 
+    // 暗影飞弹：凌空敲完短词即爆碎拦截，不生成尸体、不参与 Boss 击破结算
+    if (enemy.isBossProjectile) {
+      this.kills += 1;
+      this.manualKills += 1;
+      this.awardFlow(8);
+      audioManager.playFrostNova(true);
+      audioManager.playShieldBreak();
+      this.juice.triggerKillExecution(enemy.x, enemy.y, dirX, dirY, false);
+      this.juice.spawnShockwave(enemy.x, enemy.y, 58, '#e879f9');
+      this.juice.spawnFloatingText(
+        enemy.x,
+        enemy.y - 28,
+        '拦截!',
+        '#fde047',
+        1.2
+      );
+      this.emitHud(true);
+      return;
+    }
+
     this.kills += 1;
     this.manualKills += 1;
     this.killStreak += 1;
@@ -1891,18 +1968,33 @@ export class RoguelikeGame {
     }
 
     if (enemy.isBoss) {
-      if (enemy.isFinalBoss) {
-        this.clearAllNonBossEnemies('boss_kill');
-        this.finishRun(true);
-        return;
-      }
-      // 随机刷新的 Boss 被击破：立即全屏清屏 + 奖励 1 次空格清屏技能
+      // Boss 击破：全屏清屏 + [SPACE] 清屏次数 +1 + 回血/强化，随后无尽推进下一波
       this.screenClearCharges += 1;
       if (this.playerHp < this.playerMaxHp) {
         this.playerHp = Math.min(this.playerMaxHp, this.playerHp + 1);
       }
       this.applyAutoLevelReward();
       this.clearAllNonBossEnemies('boss_kill');
+      this.wave += 1;
+      this.waveQuota = getWaveConfig(this.wave).quota;
+      this.waveSpawnedCount = 0;
+      this.wavePhase = 'spawning';
+      this.bossIntroTimer = 0;
+      this.spawnTimer = 1.4;
+      audioManager.playSynergyUnlock();
+      this.juice.spawnShockwave(
+        this.width / 2,
+        this.height / 2,
+        260,
+        '#38bdf8'
+      );
+      this.juice.spawnFloatingText(
+        this.width / 2,
+        this.height / 2 - 86,
+        `⚔️ WAVE ${this.wave} 开启!`,
+        '#7dd3fc',
+        1.48
+      );
     }
     this.emitHud(true);
   }
@@ -1938,26 +2030,30 @@ export class RoguelikeGame {
       const dirX = dx / dist;
       const dirY = dy / dist;
 
-      this.corpses.push({
-        kind: e.kind,
-        x: e.x,
-        y: e.y,
-        flipX: e.x < cx,
-        isElite: e.isElite,
-        animElapsed: 0,
-        animDuration: this.getEnemyDeathDuration(e.kind, e.isElite),
-        lingerRemaining: 1.6,
-        lingerTotal: 1.6,
-      });
-      this.xpOrbs.push({
-        x: e.x,
-        y: e.y,
-        vx: dirX * 65,
-        vy: dirY * 65,
-        value: Math.max(8, Math.round(e.word.length * 4 * e.xpScale)),
-        isEliteDrop: e.isElite,
-        age: 0,
-      });
+      if (e.isBossProjectile) {
+        this.juice.spawnShockwave(e.x, e.y, 34, '#e879f9');
+      } else {
+        this.corpses.push({
+          kind: e.kind,
+          x: e.x,
+          y: e.y,
+          flipX: e.x < cx,
+          isElite: e.isElite,
+          animElapsed: 0,
+          animDuration: this.getEnemyDeathDuration(e.kind, e.isElite),
+          lingerRemaining: 1.6,
+          lingerTotal: 1.6,
+        });
+        this.xpOrbs.push({
+          x: e.x,
+          y: e.y,
+          vx: dirX * 65,
+          vy: dirY * 65,
+          value: Math.max(8, Math.round(e.word.length * 4 * e.xpScale)),
+          isEliteDrop: e.isElite,
+          age: 0,
+        });
+      }
       this.juice.triggerLightSlash(e.x, e.y, dirX, dirY, '#fde047', 1, 1.35);
     }
 
@@ -2346,8 +2442,8 @@ export class RoguelikeGame {
   /** 刷怪器：保证同屏首字母尽量不重复，并按玩家 WPM 动态缩放移速 */
   private spawnEnemy(
     forceElite: boolean,
-    forcedKind?: Exclude<EnemyKind, 'elite'>
-  ): void {
+    forcedKind?: Exclude<EnemyKind, 'elite' | 'boss_wizard'>
+  ): boolean {
     const activeInitials = this.collectActiveInitials();
 
     const weakestKey = this.engine.getWeakestKey();
@@ -2370,7 +2466,7 @@ export class RoguelikeGame {
       maxLength: maxLen,
     });
     if (!word) {
-      return;
+      return false;
     }
 
     // 动态速度：根据玩家历史平均 WPM + 每波次 +11% + 怪物生态速度倍率（拉升怪海冲脸压迫感！）
@@ -2437,6 +2533,7 @@ export class RoguelikeGame {
       animPhase: Math.random() * Math.PI * 2,
       alive: true,
     });
+    return true;
   }
 
   private getLockedEnemy(): Enemy | null {
@@ -2451,93 +2548,70 @@ export class RoguelikeGame {
     return found;
   }
 
-  /** 每 60 秒一次的特色大潮事件，按顺序轮换不同怪物生态 */
-  private triggerHordeEvent(): void {
-    const cx = this.width / 2;
-    const cy = this.height / 2;
-    const mode = this.hordeCycle % 4;
-    this.hordeCycle += 1;
-
-    audioManager.playCrossSlash();
-    if (mode === 0) {
-      // 哥布林与鼠群 360° 环形合围
-      this.juice.spawnShockwave(cx, cy, 260, '#4ade80');
-      this.juice.spawnFloatingText(cx, cy - 66, '🟢 大潮 · 哥布林与鼠群围城!', '#4ade80', 1.4);
-      for (let i = 0; i < 4; i++) {
-        this.spawnEnemy(false);
-      }
-      this.spawnEnemy(false, 'rat');
-      this.spawnEnemy(false, 'rat');
-    } else if (mode === 1) {
-      // 飞行魔眼与暗影蝙蝠高速编队压境
-      this.juice.spawnShockwave(cx, cy, 260, '#c084fc');
-      this.juice.spawnFloatingText(cx, cy - 66, '👁️ 大潮 · 魔眼蝙蝠编队!', '#c084fc', 1.4);
-      for (let i = 0; i < 3; i++) {
-        this.spawnEnemy(false, 'flying_eye');
-        this.spawnEnemy(false, 'bat');
-      }
-    } else {
-      // 双精英 + 重甲军团精锐冲锋
-      if (mode === 2) {
-        this.juice.spawnShockwave(cx, cy, 280, '#f43f5e');
-        this.juice.spawnFloatingText(cx, cy - 66, '⚔️ 大潮 · 精锐双精英突袭!', '#fb7185', 1.42);
-        this.spawnEnemy(true);
-        this.spawnEnemy(true);
-        for (let i = 0; i < 4; i++) {
-          this.spawnEnemy(false);
-        }
-      } else {
-        // 噬人宝箱带着黏胶史莱姆伏击
-        this.juice.spawnShockwave(cx, cy, 280, '#fde047');
-        this.juice.spawnFloatingText(cx, cy - 66, '💰 大潮 · 噬人宝箱伏击!', '#fde047', 1.42);
-        this.spawnEnemy(false, 'mimic');
-        for (let i = 0; i < 4; i++) {
-          this.spawnEnemy(false, 'slime');
-        }
-      }
-    }
+  /** 清空本波小怪后进入 1.4s 压迫感 Boss 登场演出 */
+  private beginBossIntro(): void {
+    this.wavePhase = 'boss_intro';
+    this.bossIntroTimer = BOSS_INTRO_DURATION;
+    this.lockedEnemyId = null;
+    this.lockedPropId = null;
+    this.props = [];
+    const fromLeft = Math.random() < 0.5;
+    this.bossIntroX = fromLeft ? 78 : this.width - 78;
+    this.bossIntroY = Math.max(
+      120,
+      Math.min(this.height - 96, this.height * 0.5)
+    );
+    audioManager.playBossEntrance();
+    this.emitHud(true);
   }
 
-  /** 刷出 3 连段暗黑武士 Boss（支持局中随机突袭与 3 分钟终局降临） */
-  private spawnBoss(isFinalBoss: boolean): void {
+  /** 登场演出结束：巨型 Evil Wizard 2 震地现身并进入纯净 Boss 战 */
+  private spawnWaveBoss(): void {
+    this.wavePhase = 'boss_fight';
+    this.spawnBoss(this.bossIntroX, this.bossIntroY);
+    audioManager.playSeismicSlam();
+    this.juice.spawnShockwave(
+      this.bossIntroX,
+      this.bossIntroY,
+      250,
+      '#f43f5e'
+    );
+    this.juice.spawnShockwave(
+      this.bossIntroX,
+      this.bossIntroY,
+      150,
+      '#fde047'
+    );
+    this.juice.addDirectionalShake(0, 1, 13);
+    this.juice.spawnFloatingText(
+      this.bossIntroX,
+      this.bossIntroY - 118,
+      '⚡ 震地降临!',
+      '#fde047',
+      1.25
+    );
+    this.emitHud(true);
+  }
+
+  /** 刷出本波巨型 Boss（多段空格连词 + 双技能交替） */
+  private spawnBoss(spawnX: number, spawnY: number): void {
     const activeInitials = this.collectActiveInitials();
-    const weakestKey = this.engine.getWeakestKey();
     const word = this.createBossPhrase(activeInitials);
     const avgWpm = this.engine.getAverageWpm();
     const wpmScale = Math.max(0.65, Math.min(1.6, avgWpm / 35));
-    const phases = 3;
-
-    // 终局 Boss 固定从右侧正中压境；随机 Boss 从四边随机边缘突袭
-    let spawnX = this.width - 36;
-    let spawnY = this.height / 2;
-    if (!isFinalBoss) {
-      const edge = Math.floor(Math.random() * 4);
-      if (edge === 0) {
-        spawnX = 90 + Math.random() * Math.max(120, this.width - 180);
-        spawnY = 56;
-      } else if (edge === 1) {
-        spawnX = this.width - 44;
-        spawnY = 80 + Math.random() * Math.max(120, this.height - 160);
-      } else if (edge === 2) {
-        spawnX = 90 + Math.random() * Math.max(120, this.width - 180);
-        spawnY = this.height - 44;
-      } else {
-        spawnX = 44;
-        spawnY = 80 + Math.random() * Math.max(120, this.height - 160);
-      }
-    }
+    const config = getWaveConfig(this.wave);
 
     this.enemies.push({
       id: this.nextEnemyId++,
-      kind: 'elite',
+      kind: 'boss_wizard',
       x: spawnX,
       y: spawnY,
       vx: 0,
       vy: 0,
-      radius: 30,
+      radius: 38,
       word,
       typedIndex: 0,
-      speed: 24 * wpmScale,
+      speed: 26 * wpmScale,
       knockResist: 0.3,
       flying: false,
       xpScale: 1.0,
@@ -2546,16 +2620,16 @@ export class RoguelikeGame {
       dashCooldown: 0,
       dashActiveTimer: 0,
       enraged: false,
-      isElite: true,
+      isElite: false,
       isBoss: true,
-      isFinalBoss,
-      bossPhasesRemaining: phases,
-      bossPhasesTotal: phases,
-      bossSkillCooldown: BOSS_SKILL_INITIAL_COOLDOWN,
-      bossSkillCooldownMax: BOSS_SKILL_COOLDOWN_MAX,
+      bossPhasesRemaining: config.bossPhases,
+      bossPhasesTotal: config.bossPhases,
+      bossSkillCooldown: config.bossSkillInitialCooldown,
+      bossSkillCooldownMax: config.bossSkillCooldownMax,
       bossSkillCdFlashTimer: 0,
-      shieldActive: true,
-      weakKey: weakestKey,
+      bossCastAnimTimer: 0,
+      bossNextSkill: 'split',
+      shieldActive: false,
       flashTimer: 0,
       hitAnimTimer: 0,
       freezeTimer: 0,
@@ -2565,6 +2639,7 @@ export class RoguelikeGame {
       knockX: 0,
       knockY: 0,
       animPhase: 0,
+      hasEnteredArena: true,
       alive: true,
     });
   }
@@ -2591,10 +2666,113 @@ export class RoguelikeGame {
     };
   }
 
+  /** 播放 Boss 施法动作（attack1），让召唤/飞弹有明确的挥杖前摇 */
+  private startBossCastAnimation(boss: Enemy): void {
+    boss.bossCastAnimTimer = BOSS_CAST_ANIM_DURATION;
+    this.bossWizardAttackSprite.reset();
+  }
+
+  /** 双技能交替：分裂召唤 ↔ 暗影飞弹 */
+  private castBossSkill(boss: Enemy): void {
+    const next = boss.bossNextSkill ?? 'split';
+    if (next === 'missiles') {
+      this.castBossMissileSkill(boss);
+      boss.bossNextSkill = 'split';
+    } else {
+      this.castBossSplitSkill(boss);
+      boss.bossNextSkill = 'missiles';
+    }
+  }
+
+  /** Boss 暗影飞弹：发射 2~3 枚短词追踪弹，必须凌空敲词拦截 */
+  private castBossMissileSkill(boss: Enemy): void {
+    boss.bossSkillCooldown = boss.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX;
+    boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
+    this.startBossCastAnimation(boss);
+
+    const config = getWaveConfig(this.wave);
+    const avgWpm = this.engine.getAverageWpm();
+    const wpmScale = Math.max(0.7, Math.min(1.8, avgWpm / 34));
+    const waveRamp = 1 + (this.wave - 1) * 0.05;
+    const baseAngle = Math.random() * Math.PI * 2;
+
+    for (let i = 0; i < config.missileCount; i++) {
+      const word = pickShortMissileWord({
+        words: this.engine.getUnlockedWords(),
+        unlockedLetters: this.engine.getUnlockedLetters(),
+        excludeInitials: this.collectActiveInitials(),
+      });
+      if (!word) break;
+
+      const radius = 15;
+      const bounds = this.getArenaBounds(radius);
+      const angle =
+        baseAngle + (i * Math.PI * 2) / Math.max(1, config.missileCount);
+      const dist = boss.radius + 30;
+      const x = Math.max(
+        bounds.minX,
+        Math.min(bounds.maxX, boss.x + Math.cos(angle) * dist)
+      );
+      const y = Math.max(
+        bounds.minY,
+        Math.min(bounds.maxY, boss.y + Math.sin(angle) * dist)
+      );
+
+      this.enemies.push({
+        id: this.nextEnemyId++,
+        kind: 'flying_eye',
+        x,
+        y,
+        vx: Math.cos(angle) * 62 * wpmScale,
+        vy: Math.sin(angle) * 62 * wpmScale,
+        radius,
+        word,
+        typedIndex: 0,
+        speed: 62 * wpmScale * waveRamp,
+        knockResist: 1,
+        flying: true,
+        xpScale: 0,
+        curveAmp: 0,
+        curveFreq: 0,
+        dashCooldown: 0,
+        dashActiveTimer: 0,
+        enraged: false,
+        isElite: false,
+        isBossProjectile: true,
+        shieldActive: false,
+        flashTimer: 0.1,
+        hitAnimTimer: 0,
+        freezeTimer: 0,
+        burnAccum: 0,
+        scaleX: 1,
+        scaleY: 1,
+        knockX: 0,
+        knockY: 0,
+        animPhase: Math.random() * Math.PI * 2,
+        hasEnteredArena: true,
+        alive: true,
+      });
+
+      this.juice.spawnShockwave(x, y, 26, '#e879f9');
+    }
+
+    audioManager.playBossMissileLaunch();
+    this.juice.spawnShockwave(boss.x, boss.y, 150, '#e879f9');
+    this.juice.spawnFloatingText(
+      boss.x,
+      boss.y - 92,
+      '☄️ 暗影飞弹!',
+      '#e879f9',
+      1.25
+    );
+    this.juice.addDirectionalShake(0, 1, 5);
+  }
+
   /** Boss 分裂技能：在自身周围径向召唤严格 3 字母、首字母唯一的快捷小怪。 */
   private castBossSplitSkill(boss: Enemy): void {
     boss.bossSkillCooldown = boss.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX;
     boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
+    this.startBossCastAnimation(boss);
 
     const aliveMinions = this.enemies.reduce(
       (count, e) => count + (e.alive && e.isBossMinion ? 1 : 0),
@@ -2769,10 +2947,6 @@ export class RoguelikeGame {
     }
 
     this.elapsedSec += dt;
-    if (this.elapsedSec >= RUN_DURATION_SEC) {
-      this.finishRun(true);
-      return;
-    }
 
     const guaranteedStage: WeaponStage =
       this.elapsedSec >= 170 ? 3 : this.elapsedSec >= 100 ? 2 : this.elapsedSec >= 40 ? 1 : 0;
@@ -2800,6 +2974,10 @@ export class RoguelikeGame {
     this.lightBanditSprite.update(dt);
     this.heavyBanditSprite.update(dt);
     this.eliteSprite.update(dt);
+    this.bossWizardIdleSprite.update(dt);
+    this.bossWizardRunSprite.update(dt);
+    this.bossWizardAttackSprite.update(dt);
+    this.bossWizardHitSprite.update(dt);
 
     // 更新尸体倒地动画与 2 秒半透明停留消散
     for (let i = this.corpses.length - 1; i >= 0; i--) {
@@ -2826,80 +3004,45 @@ export class RoguelikeGame {
     this.playerScaleY += (1 - this.playerScaleY) * Math.min(1, dt * 16);
     this.playerRecoil *= Math.pow(0.01, dt);
 
-    // 波次推进；最后一波固定为 3 分钟处的终局 Boss
-    if (this.elapsedSec >= this.nextWaveSec && this.elapsedSec < FINAL_BOSS_SEC) {
-      this.wave += 1;
-      this.nextWaveSec += 30;
-      const cx = this.width / 2;
-      const cy = this.height / 2;
-      audioManager.playSynergyUnlock();
-      this.juice.spawnShockwave(cx, cy, 220, '#38bdf8');
-      this.juice.spawnFloatingText(
-        cx,
-        cy - 64,
-        `⚔️ WAVE ${this.wave} · 魔潮加速!`,
-        '#38bdf8',
-        1.3
-      );
-      this.emitHud(true);
-    }
-
-    if (!this.finalBossSpawned && this.elapsedSec >= FINAL_BOSS_SEC) {
-      this.finalBossSpawned = true;
-      this.wave = 6;
-      const existingBoss = this.enemies.find((e) => e.alive && e.isBoss);
-      if (existingBoss) {
-        existingBoss.isFinalBoss = true;
+    // === 植物大战僵尸式无尽波次状态机 ===
+    // spawning 刷满配额 → clearing 等待清零 → boss_intro 1.4s 演出 → boss_fight 纯净 Boss 战
+    if (this.wavePhase === 'boss_intro') {
+      this.bossIntroTimer = Math.max(0, this.bossIntroTimer - dt);
+      if (this.bossIntroTimer <= 0) {
+        this.spawnWaveBoss();
+      }
+    } else if (this.wavePhase === 'spawning') {
+      if (this.waveSpawnedCount >= this.waveQuota) {
+        this.wavePhase = 'clearing';
       } else {
-        this.spawnBoss(true);
+        const unlockedCount = this.engine.getUnlockedLetters().length;
+        const maxEnemies = Math.min(
+          Math.max(unlockedCount, 8),
+          Math.min(20, 8 + Math.floor(this.wave * 1.2))
+        );
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0 && this.enemies.length < maxEnemies) {
+          const eliteEvery = Math.max(3, 7 - Math.floor((this.wave - 1) / 2));
+          const forceElite = (this.waveSpawnedCount + 1) % eliteEvery === 0;
+          if (this.spawnEnemy(forceElite)) {
+            this.waveSpawnedCount += 1;
+            const avgWpm = this.engine.getAverageWpm();
+            const wpmFactor = Math.max(0.7, Math.min(1.5, avgWpm / 35));
+            this.spawnTimer = Math.max(
+              0.34,
+              (1.25 - this.wave * 0.03) / wpmFactor
+            );
+          } else {
+            this.spawnTimer = 0.25;
+          }
+        }
       }
-      audioManager.playCrossSlash();
-      this.juice.spawnShockwave(
-        this.width / 2,
-        this.height / 2,
-        300,
-        '#f43f5e'
-      );
-      this.juice.spawnFloatingText(
-        this.width / 2,
-        this.height / 2 - 68,
-        '⚠️ 终局 · 暗黑武士 BOSS 降临!',
-        '#fb7185',
-        1.42
-      );
-      this.emitHud(true);
-    }
-
-    // 局中随机刷新 Boss：场上无存活 Boss 且未进入终局 Boss 时随机倒计时突袭
-    const hasAliveBoss = this.enemies.some((e) => e.alive && e.isBoss);
-    if (!this.finalBossSpawned && !hasAliveBoss) {
-      this.randomBossTimer -= dt;
-      if (this.randomBossTimer <= 0) {
-        this.spawnBoss(false);
-        this.randomBossTimer = 32 + Math.random() * 20;
-        audioManager.playCrossSlash();
-        this.juice.spawnShockwave(
-          this.width / 2,
-          this.height / 2,
-          260,
-          '#f43f5e'
-        );
-        this.juice.spawnFloatingText(
-          this.width / 2,
-          this.height / 2 - 68,
-          '⚠️ 暗黑武士 BOSS 突袭!',
-          '#fb7185',
-          1.38
-        );
-        this.emitHud(true);
+    } else if (this.wavePhase === 'clearing') {
+      if (this.enemies.length === 0) {
+        this.beginBossIntro();
       }
     }
-
-    // 每 60 秒触发一次特色大潮事件，轮换地面、飞行、精锐与宝箱伏击
-    if (this.elapsedSec >= this.nextHordeSec) {
-      this.nextHordeSec += 60;
-      this.triggerHordeEvent();
-    }
+    // boss_fight 内绝不刷自然怪、精英或大潮，只保留 Boss 与其技能产物
 
     // 心流子弹时间减速倍率（心流时停驱动，保持稳健盲打心流）
     const chronoLv = this.skillLevels.get('chrono_freeze') ?? 0;
@@ -2910,31 +3053,27 @@ export class RoguelikeGame {
       enemyTimeScale = Math.max(0.55, 1 - slowPct);
     }
 
-    // 刷怪计时：幸存者高密度怪海，同屏上限随时间拉升至 8~20 只！
-    const unlockedCount = this.engine.getUnlockedLetters().length;
-    const maxEnemies = Math.min(
-      Math.max(unlockedCount, 8),
-      Math.min(20, 8 + Math.floor(this.elapsedSec / 15))
-    );
-    this.spawnTimer -= dt;
-    if (this.spawnTimer <= 0 && this.enemies.length < maxEnemies) {
-      this.spawnEnemy(false);
-      const avgWpm = this.engine.getAverageWpm();
-      const wpmFactor = Math.max(0.7, Math.min(1.5, avgWpm / 35));
-      this.spawnTimer = Math.max(0.42, (1.45 - this.elapsedSec * 0.007) / wpmFactor);
-    }
-
-    // 战场互动机关刷新：每 14~20s 交替刷炸药罐/寒冰图腾；定期刷逃跑黄金宝箱
-    this.propSpawnTimer -= dt;
-    if (this.propSpawnTimer <= 0 && this.props.filter((p) => p.kind !== 'chest_mimic').length < 2) {
-      this.spawnArenaProp(this.propNextIsBarrel ? 'barrel' : 'frost_totem');
-      this.propNextIsBarrel = !this.propNextIsBarrel;
-      this.propSpawnTimer = 14 + Math.random() * 6;
-    }
-    this.mimicSpawnTimer -= dt;
-    if (this.mimicSpawnTimer <= 0 && !this.props.some((p) => p.kind === 'chest_mimic')) {
-      this.spawnArenaProp('chest_mimic');
-      this.mimicSpawnTimer = 34;
+    // 战场互动机关刷新：Boss 登场/战斗期间只保留 Boss 与技能产物，暂停机关刷新
+    const canSpawnProps =
+      this.wavePhase === 'spawning' || this.wavePhase === 'clearing';
+    if (canSpawnProps) {
+      this.propSpawnTimer -= dt;
+      if (
+        this.propSpawnTimer <= 0 &&
+        this.props.filter((p) => p.kind !== 'chest_mimic').length < 2
+      ) {
+        this.spawnArenaProp(this.propNextIsBarrel ? 'barrel' : 'frost_totem');
+        this.propNextIsBarrel = !this.propNextIsBarrel;
+        this.propSpawnTimer = 14 + Math.random() * 6;
+      }
+      this.mimicSpawnTimer -= dt;
+      if (
+        this.mimicSpawnTimer <= 0 &&
+        !this.props.some((p) => p.kind === 'chest_mimic')
+      ) {
+        this.spawnArenaProp('chest_mimic');
+        this.mimicSpawnTimer = 34;
+      }
     }
 
     // 更新互动机关位移与倒计时
@@ -2965,13 +3104,6 @@ export class RoguelikeGame {
         }
         this.props.splice(i, 1);
       }
-    }
-
-    // 定期刷出薄弱键精英怪
-    this.eliteSpawnTimer -= dt;
-    if (this.eliteSpawnTimer <= 0) {
-      this.spawnEnemy(true);
-      this.eliteSpawnTimer = Math.max(9, 15 - this.elapsedSec * 0.03);
     }
 
     // 更新斩击残影、电弧激光与寒冰地刺特效
@@ -3119,6 +3251,9 @@ export class RoguelikeGame {
         if ((e.bossSkillCdFlashTimer ?? 0) > 0) {
           e.bossSkillCdFlashTimer = Math.max(0, (e.bossSkillCdFlashTimer ?? 0) - dt);
         }
+        if ((e.bossCastAnimTimer ?? 0) > 0) {
+          e.bossCastAnimTimer = Math.max(0, (e.bossCastAnimTimer ?? 0) - dt);
+        }
         const skillTick = tickBossSkillCooldown(
           e.bossSkillCooldown,
           e.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX,
@@ -3127,7 +3262,7 @@ export class RoguelikeGame {
         );
         e.bossSkillCooldown = skillTick.cooldown;
         if (skillTick.cast) {
-          this.castBossSplitSkill(e);
+          this.castBossSkill(e);
         }
       }
       e.scaleX += (1 - e.scaleX) * Math.min(1, dt * 14);
@@ -3179,6 +3314,33 @@ export class RoguelikeGame {
         }
       }
 
+      // 暗影飞弹：稳定追踪主角，漏接撞上则凌空爆裂并扣 1 HP
+      if (e.isBossProjectile) {
+        const missileSpeed = e.speed * Math.max(0.45, localScale);
+        e.vx = nx * missileSpeed;
+        e.vy = ny * missileSpeed;
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+        const hitDist = Math.hypot(cx - e.x, cy - e.y);
+        if (hitDist < e.radius + 18) {
+          e.alive = false;
+          if (this.lockedEnemyId === e.id) this.lockedEnemyId = null;
+          audioManager.playCorpseExplode();
+          this.juice.spawnShockwave(e.x, e.y, 62, '#e879f9');
+          const speed = Math.hypot(e.vx, e.vy) || 1;
+          this.juice.triggerLightHit(
+            e.x,
+            e.y,
+            -e.vx / speed,
+            -e.vy / speed,
+            '#f43f5e'
+          );
+          this.onPlayerHit(nx, ny);
+          this.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
       // 飞行魔眼 S 形正弦侧翼绕行轨迹
       let swayX = 0;
       let swayY = 0;
@@ -3189,7 +3351,7 @@ export class RoguelikeGame {
       }
 
       if (e.isBoss) {
-        // Boss 主体不能攻击玩家，只在安全外围盘旋施放分裂技能
+        // Boss 主体不能攻击玩家，只在安全外围盘旋交替施放分裂/暗影飞弹
         const standoff = Math.min(205, Math.min(this.width, this.height) * 0.34);
         let moveX = 0;
         let moveY = 0;
@@ -3457,7 +3619,6 @@ export class RoguelikeGame {
           : this.engine.getAverageWpm(),
       accuracy: totalKs > 0 ? Math.round((this.runHits / totalKs) * 100) : 100,
       elapsedSec: Math.floor(this.elapsedSec),
-      timeLeft: Math.max(0, Math.ceil(RUN_DURATION_SEC - this.elapsedSec)),
       jamRemaining: this.jamTimer,
       empUnlocked: empLv > 0,
       empCooldownRatio: empLv > 0 ? Math.min(1, this.empCooldown / empTotal) : 0,
@@ -3500,6 +3661,7 @@ export class RoguelikeGame {
     this.drawPlayer(ctx);
     this.drawHolyOrbit(ctx);
     this.drawEnemies(ctx);
+    this.drawBossMissiles(ctx);
     this.juice.render(ctx);
     this.drawCrossSlashes(ctx);
 
@@ -3507,6 +3669,10 @@ export class RoguelikeGame {
     this.drawEnemyWordTags(ctx);
 
     ctx.restore();
+
+    if (this.wavePhase === 'boss_intro') {
+      this.drawBossIntroCinematic(ctx);
+    }
 
     // 精准暴击子弹时间微蓝晕影
     if (this.isSlowMoActive()) {
@@ -3525,6 +3691,159 @@ export class RoguelikeGame {
       ctx.fillRect(0, 0, this.width, this.height);
       ctx.restore();
     }
+  }
+
+  /** 1.4s Boss 登场演出：暗角压暗 + 红金召唤法阵 + WARNING 横幅（纯 Canvas，零滤镜 / 零阴影） */
+  private drawBossIntroCinematic(ctx: CanvasRenderingContext2D): void {
+    const w = this.width;
+    const h = this.height;
+    const cx = this.bossIntroX;
+    const cy = this.bossIntroY;
+    const t = Math.max(
+      0,
+      Math.min(1, 1 - this.bossIntroTimer / BOSS_INTRO_DURATION)
+    );
+    const ease = 1 - Math.pow(1 - t, 2);
+
+    ctx.save();
+    const vignette = ctx.createRadialGradient(
+      w / 2,
+      h / 2,
+      Math.min(w, h) * 0.2,
+      w / 2,
+      h / 2,
+      Math.max(w, h) * 0.74
+    );
+    vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vignette.addColorStop(0.58, `rgba(16, 4, 12, ${0.18 + ease * 0.22})`);
+    vignette.addColorStop(1, `rgba(0, 0, 0, ${0.56 + ease * 0.26})`);
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.42 + ease * 0.58;
+    const radius = 34 + ease * 118;
+    const spin = this.elapsedSec * 1.15;
+
+    const floor = ctx.createRadialGradient(0, 0, 2, 0, 0, radius * 1.25);
+    floor.addColorStop(0, 'rgba(244, 63, 94, 0.36)');
+    floor.addColorStop(0.42, 'rgba(168, 85, 247, 0.18)');
+    floor.addColorStop(1, 'rgba(244, 63, 94, 0)');
+    ctx.fillStyle = floor;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 1.25, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.rotate(spin);
+    ctx.strokeStyle = 'rgba(244, 63, 94, 0.9)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.78, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const ang = (i * Math.PI * 2) / 6;
+      const px = Math.cos(ang) * radius * 0.78;
+      const py = Math.sin(ang) * radius * 0.78;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.66)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    for (let i = 0; i < 14; i++) {
+      const ang = (i * Math.PI * 2) / 14 + spin * 0.35;
+      const inner = radius * 0.84;
+      const outer = radius * (i % 2 === 0 ? 1.06 : 0.98);
+      ctx.strokeStyle =
+        i % 2 === 0 ? 'rgba(253, 224, 71, 0.55)' : 'rgba(244, 63, 94, 0.5)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * inner, Math.sin(ang) * inner);
+      ctx.lineTo(Math.cos(ang) * outer, Math.sin(ang) * outer);
+      ctx.stroke();
+
+      if (i % 2 === 0) {
+        ctx.save();
+        ctx.rotate(ang);
+        ctx.translate(radius * 0.92, 0);
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.78)';
+        ctx.fillRect(-1.5, -3.5, 3, 7);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.rotate(-spin * 0.7);
+    ctx.strokeStyle = 'rgba(244, 63, 94, 0.62)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([9, 7]);
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 1.14, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    const core = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.34);
+    core.addColorStop(0, 'rgba(255, 250, 235, 0.85)');
+    core.addColorStop(0.45, 'rgba(253, 224, 71, 0.4)');
+    core.addColorStop(1, 'rgba(244, 63, 94, 0)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const label = `⚠ WARNING · WAVE ${this.wave} BOSS 降临`;
+    const fontSize = Math.max(13, Math.min(21, w / 32));
+    ctx.save();
+    ctx.font = `900 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const textWidth = ctx.measureText(label).width;
+    const boxW = Math.min(w - 28, textWidth + 48);
+    const boxH = fontSize + 22;
+    const boxX = (w - boxW) / 2;
+    const boxY = 30;
+    const pulse = 0.88 + Math.sin(this.elapsedSec * 9) * 0.12;
+
+    ctx.globalAlpha = 0.86 + pulse * 0.1;
+    ctx.fillStyle = 'rgba(24, 3, 12, 0.88)';
+    this.roundRect(ctx, boxX, boxY, boxW, boxH, 8);
+    ctx.fill();
+    ctx.strokeStyle = `rgba(244, 63, 94, ${0.7 + pulse * 0.25})`;
+    ctx.lineWidth = 2;
+    this.roundRect(ctx, boxX - 1, boxY - 1, boxW + 2, boxH + 2, 9);
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(253, 224, 71, ${0.45 + pulse * 0.25})`;
+    ctx.lineWidth = 1;
+    this.roundRect(ctx, boxX + 3, boxY + 3, boxW - 6, boxH - 6, 6);
+    ctx.stroke();
+
+    const textFill = ctx.createLinearGradient(
+      w / 2 - textWidth / 2,
+      0,
+      w / 2 + textWidth / 2,
+      0
+    );
+    textFill.addColorStop(0, '#f43f5e');
+    textFill.addColorStop(0.55, '#fde047');
+    textFill.addColorStop(1, '#f43f5e');
+    ctx.fillStyle = textFill;
+    ctx.fillText(label, w / 2, boxY + boxH / 2 + 1);
+    ctx.restore();
   }
 
   /** 计算当前环绕护体配置（护体圣环 + 金色融合【绝对剑域】纯控场弹飞） */
@@ -4305,7 +4624,7 @@ export class RoguelikeGame {
 
   private drawEnemies(ctx: CanvasRenderingContext2D): void {
     for (const e of this.enemies) {
-      if (!e.alive) continue;
+      if (!e.alive || e.isBossProjectile) continue;
       const isLocked = e.id === this.lockedEnemyId;
       const isFlashing = e.flashTimer > 0;
       const bobY = Math.sin(e.animPhase) * 2;
@@ -4341,7 +4660,16 @@ export class RoguelikeGame {
       }
 
       const isTakingHit = e.hitAnimTimer > 0;
-      const animator = this.getEnemyAnimator(e.kind, isTakingHit);
+      let animator: SpriteAnimator;
+      if (e.kind === 'boss_wizard') {
+        const moving = Math.hypot(e.vx, e.vy) > 12;
+        if (isTakingHit) animator = this.bossWizardHitSprite;
+        else if ((e.bossCastAnimTimer ?? 0) > 0) animator = this.bossWizardAttackSprite;
+        else if (moving || !e.hasEnteredArena) animator = this.bossWizardRunSprite;
+        else animator = this.bossWizardIdleSprite;
+      } else {
+        animator = this.getEnemyAnimator(e.kind, isTakingHit);
+      }
       const drawSize = this.getEnemyDrawSize(e.kind, e.isElite, !!e.isBoss);
       // Kenji 与 Bandits 默认面朝左，其余魔物默认面朝右，统一面向中心玩家
       const defaultLeft = DEFAULT_FACING_LEFT.has(e.kind);
@@ -4445,6 +4773,83 @@ export class RoguelikeGame {
     }
   }
 
+  /** 暗影飞弹渲染：紫红能量核心 + 尾焰火花，纯 Canvas 渐变/多边形，零滤镜 / 零阴影 */
+  private drawBossMissiles(ctx: CanvasRenderingContext2D): void {
+    const missiles = this.enemies.filter(
+      (e) => e.alive && e.isBossProjectile
+    );
+    if (missiles.length === 0) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const e of missiles) {
+      const speed = Math.hypot(e.vx, e.vy) || 1;
+      const nx = e.vx / speed;
+      const ny = e.vy / speed;
+      const px = -ny;
+      const py = nx;
+      const pulse = 1 + Math.sin(e.animPhase * 3.4) * 0.08;
+
+      // 拖尾：由暗到亮的紫红能量碎屑与尾焰
+      for (let i = 0; i < 7; i++) {
+        const t = i / 7;
+        const dist = 9 + t * 46;
+        const sway = Math.sin(e.animPhase * 2.2 + i * 1.7) * (3 + t * 5);
+        const tx = e.x - nx * dist + px * sway;
+        const ty = e.y - ny * dist + py * sway;
+        const size = Math.max(1.2, (7 - i) * 1.15);
+        ctx.globalAlpha = (1 - t) * 0.46;
+        ctx.fillStyle = i % 2 === 0 ? '#f43f5e' : '#a855f7';
+        ctx.beginPath();
+        ctx.arc(tx, ty, size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 能量核心：多层径向渐变 + 旋转符文环
+      const core = 15 * pulse;
+      const glow = ctx.createRadialGradient(e.x, e.y, 1, e.x, e.y, core * 2.3);
+      glow.addColorStop(0, 'rgba(255, 245, 250, 0.95)');
+      glow.addColorStop(0.24, 'rgba(244, 63, 94, 0.9)');
+      glow.addColorStop(0.6, 'rgba(168, 85, 247, 0.4)');
+      glow.addColorStop(1, 'rgba(168, 85, 247, 0)');
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, core * 2.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.7)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, core * 0.94, e.animPhase, e.animPhase + Math.PI * 1.25);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(232, 121, 249, 0.78)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(
+        e.x,
+        e.y,
+        core * 1.28,
+        -e.animPhase * 1.4,
+        -e.animPhase * 1.4 + Math.PI * 0.8
+      );
+      ctx.stroke();
+
+      // 三枚环绕火花
+      for (let k = 0; k < 3; k++) {
+        const ang = e.animPhase * 2.6 + (k * Math.PI * 2) / 3;
+        const sx = e.x + Math.cos(ang) * core * 1.35;
+        const sy = e.y + Math.sin(ang) * core * 1.35;
+        ctx.fillStyle = k === 1 ? '#fde047' : '#f43f5e';
+        ctx.globalAlpha = 0.8;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 1.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
   /**
    * 敌人头顶单词标签：
    * - 仅渲染已进入视野的敌人，通过多轮 AABB 碰撞排斥彻底消除单词重叠
@@ -4491,8 +4896,11 @@ export class RoguelikeGame {
         e.word.length * charWidth + padX * 2 + (shielded ? 11 : 0)
       );
       const origX = Math.round(e.x - boxW / 2);
+      const tagLift = e.isBoss
+        ? ENEMY_TAG_OFFSET_Y + 34
+        : ENEMY_TAG_OFFSET_Y;
       const origY = Math.round(
-        e.y - e.radius - (e.isBoss ? ENEMY_TAG_OFFSET_Y + 8 : ENEMY_TAG_OFFSET_Y)
+        e.y - e.radius - tagLift
       );
       tags.push({
         enemy: e,
@@ -4505,6 +4913,10 @@ export class RoguelikeGame {
         shielded,
         borderColor: isLocked
           ? '#38bdf8'
+          : e.isBoss
+          ? '#fde047'
+          : e.isBossProjectile
+          ? '#e879f9'
           : e.isElite
           ? '#fde047'
           : 'rgba(148, 163, 184, 0.55)',
@@ -4763,7 +5175,7 @@ export class RoguelikeGame {
         this.roundRect(ctx, barX - 0.5, barY - 0.5, barW + 1, barH + 1, 3);
         ctx.stroke();
 
-        // Boss 技能充能条：紧贴红色 HP 条下方，从左向右充满后施放分裂。
+        // Boss 技能充能条：紧贴红色 HP 条下方，从左向右充满后交替施放双技能。
         if (e.isBoss && e.bossSkillCooldown !== undefined) {
           const cdMax = e.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX;
           const cdRatio = Math.max(

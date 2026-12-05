@@ -909,6 +909,111 @@ export class AudioManager {
     });
   }
 
+  /** Boss 登场演出：深沉压迫的低频轰鸣 + 不谐和暗金召唤和声 */
+  public playBossEntrance(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime;
+
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(78, now);
+    sub.frequency.exponentialRampToValueAtTime(26, now + 1.05);
+    subGain.gain.setValueAtTime(0.34, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 1.08);
+    sub.connect(subGain);
+    subGain.connect(out);
+    sub.start(now);
+    sub.stop(now + 1.1);
+
+    const rumble = ctx.createBufferSource();
+    rumble.buffer = this.getNoiseBuffer(ctx);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(520, now);
+    lp.frequency.exponentialRampToValueAtTime(90, now + 0.85);
+    const rumbleGain = ctx.createGain();
+    rumbleGain.gain.setValueAtTime(0.001, now);
+    rumbleGain.gain.linearRampToValueAtTime(0.2, now + 0.12);
+    rumbleGain.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+    rumble.connect(lp);
+    lp.connect(rumbleGain);
+    rumbleGain.connect(out);
+    rumble.start(now);
+    rumble.stop(now + 1.0);
+
+    [110, 164.81, 233.08].forEach((freq, idx) => {
+      const t = now + 0.08 + idx * 0.12;
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.08, t + 0.55);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1400, t);
+      filter.frequency.exponentialRampToValueAtTime(360, t + 0.55);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.075, t + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.62);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.64);
+    });
+  }
+
+  /** Boss 暗影飞弹发射：幽异呼啸 + 高频下坠能量 Zap */
+  public playBossMissileLaunch(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime;
+
+    const whoosh = ctx.createBufferSource();
+    whoosh.buffer = this.getNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 2.2;
+    bp.frequency.setValueAtTime(340, now);
+    bp.frequency.exponentialRampToValueAtTime(2400, now + 0.3);
+    const whooshGain = ctx.createGain();
+    whooshGain.gain.setValueAtTime(0.16, now);
+    whooshGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    whoosh.connect(bp);
+    bp.connect(whooshGain);
+    whooshGain.connect(out);
+    whoosh.start(now);
+    whoosh.stop(now + 0.36);
+
+    const zap = ctx.createOscillator();
+    const zapGain = ctx.createGain();
+    zap.type = 'sawtooth';
+    zap.frequency.setValueAtTime(1480, now + 0.04);
+    zap.frequency.exponentialRampToValueAtTime(210, now + 0.28);
+    zapGain.gain.setValueAtTime(0.085, now + 0.04);
+    zapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    zap.connect(zapGain);
+    zapGain.connect(out);
+    zap.start(now + 0.04);
+    zap.stop(now + 0.31);
+
+    const shadow = ctx.createOscillator();
+    const shadowGain = ctx.createGain();
+    shadow.type = 'triangle';
+    shadow.frequency.setValueAtTime(92, now);
+    shadow.frequency.exponentialRampToValueAtTime(58, now + 0.42);
+    shadowGain.gain.setValueAtTime(0.12, now);
+    shadowGain.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+    shadow.connect(shadowGain);
+    shadowGain.connect(out);
+    shadow.start(now);
+    shadow.stop(now + 0.45);
+  }
+
   /** 打错惩罚减少 Boss 技能 CD 的短促警示金属音 */
   public playBossCdPenalty(): void {
     const ctx = this.ensureContext();

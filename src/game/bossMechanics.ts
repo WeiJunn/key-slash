@@ -38,6 +38,26 @@ export interface ThreeLetterWordOptions {
   random?: () => number;
 }
 
+export interface ShortMissileWordOptions {
+  words: readonly string[];
+  unlockedLetters: readonly string[];
+  excludeInitials?: ReadonlySet<string>;
+  random?: () => number;
+}
+
+export interface WaveConfig {
+  /** 本波需要刷出的非 Boss 小怪总数 */
+  quota: number;
+  /** 本波 Boss 的多段词缀数量 */
+  bossPhases: number;
+  /** Boss 技能完整冷却（秒） */
+  bossSkillCooldownMax: number;
+  /** Boss 刚登场时的初始技能冷却（秒） */
+  bossSkillInitialCooldown: number;
+  /** 单次暗影飞弹技能发射的飞弹数量 */
+  missileCount: number;
+}
+
 export type SpacebarAction = 'jam' | 'space' | 'emp';
 
 export interface SpacebarRouteInput {
@@ -79,6 +99,24 @@ function synthWord(
     chars.push(letters[chars.length % letters.length]);
   }
   return chars.slice(0, length).join('');
+}
+
+/**
+ * 植物大战僵尸式无尽波次配置（纯函数，便于单测）。
+ * quota 封顶 34，保证中后期波次依然紧凑；Boss 阶段与技能压力随波次渐强。
+ */
+export function getWaveConfig(wave: number): WaveConfig {
+  const safeWave = Math.max(1, Math.floor(wave) || 1);
+  return {
+    quota: Math.min(34, 10 + (safeWave - 1) * 4),
+    bossPhases: Math.min(5, 3 + Math.floor((safeWave - 1) / 2)),
+    bossSkillCooldownMax: Math.max(8.5, 14.0 - (safeWave - 1) * 1.1),
+    bossSkillInitialCooldown: Math.max(4.5, 8.5 - (safeWave - 1) * 0.7),
+    missileCount:
+      safeWave === 1
+        ? 2
+        : Math.min(3, 1 + Math.floor((safeWave + 1) / 2)),
+  };
 }
 
 /**
@@ -198,6 +236,48 @@ export function pickThreeLetterWord(
   const rest = letters.filter((letter) => letter !== first);
   const second = rest[0] ?? first;
   const third = rest[1] ?? rest[0] ?? first;
+  return `${first}${second}${third}`;
+}
+
+/**
+ * 暗影飞弹短词：严格 2~3 字母、全部来自已解锁字母，且首字母避开同屏占用。
+ * 词库无可用项时用已解锁字母合成；所有可用首字母都被占用时返回 null。
+ */
+export function pickShortMissileWord(
+  options: ShortMissileWordOptions
+): string | null {
+  const random = options.random ?? Math.random;
+  const unlocked = new Set(options.unlockedLetters.map((l) => l.toLowerCase()));
+  const excluded = new Set(
+    Array.from(options.excludeInitials ?? [], (l) => l.toLowerCase())
+  );
+
+  const pool = Array.from(
+    new Set(
+      options.words
+        .map(normalizeWord)
+        .filter(
+          (word) =>
+            word.length >= 2 &&
+            word.length <= 3 &&
+            Array.from(word).every((ch) => unlocked.has(ch)) &&
+            !excluded.has(word[0])
+        )
+    )
+  );
+  if (pool.length > 0) {
+    return pickRandom(pool, random);
+  }
+
+  const letters = options.unlockedLetters.map((l) => l.toLowerCase());
+  const first = letters.find((letter) => !excluded.has(letter));
+  if (!first) return null;
+
+  const rest = letters.filter((letter) => letter !== first);
+  const second = rest[0] ?? first;
+  const wantThree = rest.length >= 2 && random() < 0.5;
+  if (!wantThree) return `${first}${second}`;
+  const third = rest[1] ?? second;
   return `${first}${second}${third}`;
 }
 

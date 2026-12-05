@@ -134,6 +134,7 @@ public/assets/ATTRIBUTIONS.md
 | 素材包 | 来源 URL | 作者 | 授权 | 商用 | 署名 | 下载日期 | 本地路径 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Monsters Creatures Fantasy 2 | https://luizmelo.itch.io/monsters-creatures-fantasy-2 | LuizMelo | CC0 1.0 | 是 | 否 | 2026-12-04 | `public/assets/third-party/luizmelo/monsters-creatures-fantasy-2/` |
+| Evil Wizard 2 | https://luizmelo.itch.io/evil-wizard-2 | LuizMelo | CC0 1.0 | 是 | 否 | 2026-12-05 | `public/assets/third-party/luizmelo/evil-wizard-2/` |
 
 ## 六、执行流程
 

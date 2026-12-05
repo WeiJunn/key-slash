@@ -5,5 +5,6 @@
 | 素材包 | 作者 | 授权 | 来源 | 本地路径 |
 | --- | --- | --- | --- | --- |
 | Monsters Creatures Fantasy 2 | LuizMelo | CC0 1.0 | https://luizmelo.itch.io/monsters-creatures-fantasy-2 | `public/assets/third-party/luizmelo/monsters-creatures-fantasy-2/` |
+| Evil Wizard 2 | LuizMelo | CC0 1.0 | https://luizmelo.itch.io/evil-wizard-2 | `public/assets/third-party/luizmelo/evil-wizard-2/` |
 
 详细下载日期、使用文件和授权核实记录见各素材包目录内的 `SOURCE.md` 与 `LICENSE.txt`。

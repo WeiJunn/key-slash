@@ -91,7 +91,11 @@ export type EnemyKind =
   | 'bat'
   | 'rat'
   | 'mimic'
-  | 'elite';
+  | 'elite'
+  | 'boss_wizard';
+
+/** 植物大战僵尸式波次状态机 */
+export type WavePhase = 'spawning' | 'clearing' | 'boss_intro' | 'boss_fight';
 
 /** 敌人实体 */
 export interface Enemy {
@@ -122,8 +126,8 @@ export interface Enemy {
   isElite: boolean;
   /** 是否为波次大 Boss（多段连词血条） */
   isBoss?: boolean;
-  /** 是否为 3 分钟终局 Boss（击杀即胜利结算；随机 Boss 击杀仅给战利品并继续战斗） */
-  isFinalBoss?: boolean;
+  /** 是否为 Boss 暗影飞弹（参与索敌/词框，但无尸体、拦截即爆碎） */
+  isBossProjectile?: boolean;
   /** Boss 剩余词段数（含当前词，击破当前词切换下一词） */
   bossPhasesRemaining?: number;
   bossPhasesTotal?: number;
@@ -133,6 +137,10 @@ export interface Enemy {
   bossSkillCooldownMax?: number;
   /** 技能减 CD / 施放后的短促高亮计时（秒） */
   bossSkillCdFlashTimer?: number;
+  /** Boss 施法动作 attack1 播放计时（秒） */
+  bossCastAnimTimer?: number;
+  /** Boss 下一次施放的技能（分裂 / 暗影飞弹交替） */
+  bossNextSkill?: 'split' | 'missiles';
   /** 是否由 Boss 分裂技能召唤出的小怪 */
   isBossMinion?: boolean;
   /** 精英怪是否仍持有能量护盾（击破时触发碎盾特效） */
@@ -378,8 +386,6 @@ export interface HudSnapshot {
   wpm: number;
   accuracy: number;
   elapsedSec: number;
-  /** 本局剩余时间（秒） */
-  timeLeft: number;
   jamRemaining: number;
   empUnlocked: boolean;
   empCooldownRatio: number;
