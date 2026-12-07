@@ -92,7 +92,8 @@ export type EnemyKind =
   | 'rat'
   | 'mimic'
   | 'elite'
-  | 'boss_wizard';
+  | 'boss_wizard'
+  | 'boss_prism';
 
 /** 植物大战僵尸式波次状态机 */
 export type WavePhase = 'spawning' | 'clearing' | 'boss_intro' | 'boss_fight';
@@ -139,8 +140,20 @@ export interface Enemy {
   bossSkillCdFlashTimer?: number;
   /** Boss 施法动作 attack1 播放计时（秒） */
   bossCastAnimTimer?: number;
-  /** Boss 下一次施放的技能（分裂 / 暗影飞弹交替） */
-  bossNextSkill?: 'split' | 'missiles';
+  /** Boss 下一次施放的技能（虚空光束 / 致盲 / 分裂 / 暗影飞弹轮换） */
+  bossNextSkill?: 'split' | 'missiles' | 'beam' | 'blind';
+  /** 棱镜 Boss 虚空光束蓄力剩余时间（秒） */
+  bossBeamCharge?: number;
+  /** 棱镜 Boss 虚空光束蓄力总时长（秒） */
+  bossBeamChargeMax?: number;
+  /** 棱镜 Boss 虚空光束发射视觉残留时间（秒） */
+  bossBeamFireTimer?: number;
+  /** 棱镜 Boss 虚空光束瞄准角度（弧度） */
+  bossBeamTargetAngle?: number;
+  /** 是否为 Boss 虚空光束的打断核心（敲完即打断光束） */
+  isBossBeamCore?: boolean;
+  /** 归属 Boss ID（用于光束打断联动） */
+  bossBeamOwnerId?: number;
   /** 是否由 Boss 分裂技能召唤出的小怪 */
   isBossMinion?: boolean;
   /** 精英怪是否仍持有能量护盾（击破时触发碎盾特效） */
@@ -387,6 +400,8 @@ export interface HudSnapshot {
   accuracy: number;
   elapsedSec: number;
   jamRemaining: number;
+  /** Boss 致盲剩余时长（秒） */
+  blindRemaining: number;
   empUnlocked: boolean;
   empCooldownRatio: number;
   /** 击杀 Boss 奖励的主动清屏技能次数（按空格触发） */

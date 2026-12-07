@@ -4,9 +4,9 @@
  */
 
 /** Boss 技能完整冷却（秒） */
-export const BOSS_SKILL_COOLDOWN_MAX = 14.0;
+export const BOSS_SKILL_COOLDOWN_MAX = 9.0;
 /** Boss 刚刷出时的初始技能冷却（秒） */
-export const BOSS_SKILL_INITIAL_COOLDOWN = 8.5;
+export const BOSS_SKILL_INITIAL_COOLDOWN = 4.2;
 /** 每次打错减少的 Boss 技能冷却（秒） */
 export const BOSS_MISTAKE_CD_PENALTY = 1.5;
 /** 减 CD / 施放后的短促高亮时长（秒） */
@@ -109,13 +109,16 @@ export function getWaveConfig(wave: number): WaveConfig {
   const safeWave = Math.max(1, Math.floor(wave) || 1);
   return {
     quota: Math.min(34, 10 + (safeWave - 1) * 4),
-    bossPhases: Math.min(5, 3 + Math.floor((safeWave - 1) / 2)),
-    bossSkillCooldownMax: Math.max(8.5, 14.0 - (safeWave - 1) * 1.1),
-    bossSkillInitialCooldown: Math.max(4.5, 8.5 - (safeWave - 1) * 0.7),
-    missileCount:
-      safeWave === 1
-        ? 2
-        : Math.min(3, 1 + Math.floor((safeWave + 1) / 2)),
+    bossPhases: Math.min(6, 4 + Math.floor((safeWave - 1) / 2)),
+    bossSkillCooldownMax: Math.max(
+      5.5,
+      Number((BOSS_SKILL_COOLDOWN_MAX - (safeWave - 1) * 0.7).toFixed(2))
+    ),
+    bossSkillInitialCooldown: Math.max(
+      2.6,
+      Number((BOSS_SKILL_INITIAL_COOLDOWN - (safeWave - 1) * 0.4).toFixed(2))
+    ),
+    missileCount: Math.min(4, 2 + Math.floor((safeWave + 1) / 2)),
   };
 }
 

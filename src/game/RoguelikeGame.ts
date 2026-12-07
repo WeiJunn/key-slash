@@ -121,6 +121,7 @@ const ENEMY_ACCENT_COLORS: Record<EnemyKind, string> = {
   mimic: '#fde047',
   elite: '#f43f5e',
   boss_wizard: '#c084fc',
+  boss_prism: '#f59e0b',
 };
 
 const NORMAL_ENEMY_DRAW_SIZES: Record<Exclude<EnemyKind, 'elite'>, number> = {
@@ -135,6 +136,7 @@ const NORMAL_ENEMY_DRAW_SIZES: Record<Exclude<EnemyKind, 'elite'>, number> = {
   rat: 92,
   mimic: 280,
   boss_wizard: 280,
+  boss_prism: 196,
 };
 
 /** 从实际序列帧的 alpha 包围盒测得，只用于视觉标记，不参与碰撞判定 */
@@ -165,6 +167,12 @@ const ENEMY_VISUAL_PROFILES: Record<EnemyKind, EnemyVisualProfile> = {
     height: 0.416,
     centerX: 0.046,
     centerY: -0.04,
+  },
+  boss_prism: {
+    width: 0.9,
+    height: 0.92,
+    centerX: 0,
+    centerY: 0,
   },
 };
 
@@ -587,6 +595,8 @@ export class RoguelikeGame {
   private readonly propBarrelImg = new Image();
   private readonly propTotemImg = new Image();
   private readonly propChestImg = new Image();
+  private readonly bossPrismIdleImg = new Image();
+  private readonly bossPrismCastImg = new Image();
 
   private currentHero: HeroDefinition = getHeroById('samurai');
   private playerAttackTimer = 0;
@@ -662,6 +672,17 @@ export class RoguelikeGame {
   private propNextIsBarrel = true;
   private mimicSpawnTimer = 18;
   private jamTimer = 0;
+  /** Boss 致盲技能剩余时间（秒），期间主角视野收窄为聚光圈 */
+  private blindTimer = 0;
+  /** 致盲触发瞬间的强闪光计时（秒） */
+  private blindFlashTimer = 0;
+  /** Boss 空间瞬移残影 */
+  private bossAfterimages: Array<{
+    x: number;
+    y: number;
+    life: number;
+    maxLife: number;
+  }> = [];
   private empCooldown = 0;
 
   // 本局盲打统计与战后诊断
@@ -730,6 +751,8 @@ export class RoguelikeGame {
     this.propBarrelImg.src = '/sprites/prop_barrel.png';
     this.propTotemImg.src = '/sprites/fx_ice_block.png';
     this.propChestImg.src = '/sprites/prop_chest.png';
+    this.bossPrismIdleImg.src = '/sprites/boss_prism_idle.png';
+    this.bossPrismCastImg.src = '/sprites/boss_prism_cast.png';
 
     this.resize();
   }
@@ -776,6 +799,7 @@ export class RoguelikeGame {
       case 'mimic':
         return isTakingHit ? this.mimicHitSprite : this.mimicSprite;
       case 'boss_wizard':
+      case 'boss_prism':
         return isTakingHit ? this.bossWizardHitSprite : this.bossWizardIdleSprite;
     }
   }
@@ -805,6 +829,7 @@ export class RoguelikeGame {
       case 'mimic':
         return this.mimicDeathSprite;
       case 'boss_wizard':
+      case 'boss_prism':
         return this.bossWizardDeathSprite;
     }
   }
@@ -814,6 +839,7 @@ export class RoguelikeGame {
     isElite: boolean,
     isBoss: boolean
   ): number {
+    if (kind === 'boss_prism') return 196;
     if (isBoss || kind === 'boss_wizard') return 280;
     if (isElite || kind === 'elite') return 156;
     return NORMAL_ENEMY_DRAW_SIZES[kind];
@@ -930,6 +956,9 @@ export class RoguelikeGame {
     this.propNextIsBarrel = true;
     this.mimicSpawnTimer = 18;
     this.jamTimer = 0;
+    this.blindTimer = 0;
+    this.blindFlashTimer = 0;
+    this.bossAfterimages = [];
     this.empCooldown = 0;
 
     this.kills = 0;
@@ -1617,13 +1646,32 @@ export class RoguelikeGame {
         audioManager.playKillExecution(true);
         this.juice.triggerKillExecution(enemy.x, enemy.y, dirX, dirY, true);
         this.juice.spawnShockwave(enemy.x, enemy.y, 130, '#f43f5e');
-        this.juice.spawnFloatingText(
-          enemy.x,
-          enemy.y - 46,
-          `BOSS 破防! 剩余 ${enemy.bossPhasesRemaining} 段`,
-          '#fde047',
-          1.25
-        );
+        if (enemy.kind === 'boss_prism') {
+          this.performBossPhaseBlink(enemy);
+        }
+        // 进入最后一段血量：Boss 狂暴觉醒，立刻倾泻一波暗影飞弹！
+        if (enemy.bossPhasesRemaining === 1 && !enemy.enraged) {
+          enemy.enraged = true;
+          audioManager.playBossEntrance();
+          this.juice.spawnShockwave(enemy.x, enemy.y, 240, '#f43f5e');
+          this.juice.addDirectionalShake(0, 1, 12);
+          this.juice.spawnFloatingText(
+            this.width / 2,
+            this.height / 2 - 74,
+            '🔥 BOSS 狂暴 · 最终阶段!',
+            '#fb7185',
+            1.42
+          );
+          this.castBossMissileSkill(enemy);
+        } else {
+          this.juice.spawnFloatingText(
+            enemy.x,
+            enemy.y - 46,
+            `BOSS 破防! 剩余 ${enemy.bossPhasesRemaining} 段`,
+            '#fde047',
+            1.25
+          );
+        }
         this.emitHud(true);
         return;
       }
@@ -1677,21 +1725,38 @@ export class RoguelikeGame {
       this.lockedEnemyId = null;
     }
 
-    // 暗影飞弹：凌空敲完短词即爆碎拦截，不生成尸体、不参与 Boss 击破结算
+    // 暗影飞弹 / 虚空光束打断核心：凌空敲完短词即爆碎拦截
     if (enemy.isBossProjectile) {
       this.kills += 1;
       this.manualKills += 1;
-      this.awardFlow(8);
+      this.awardFlow(enemy.isBossBeamCore ? 14 : 8);
       audioManager.playFrostNova(true);
       audioManager.playShieldBreak();
-      this.juice.triggerKillExecution(enemy.x, enemy.y, dirX, dirY, false);
-      this.juice.spawnShockwave(enemy.x, enemy.y, 58, '#e879f9');
+      this.juice.triggerKillExecution(enemy.x, enemy.y, dirX, dirY, !!enemy.isBossBeamCore);
+      this.juice.spawnShockwave(
+        enemy.x,
+        enemy.y,
+        enemy.isBossBeamCore ? 115 : 58,
+        enemy.isBossBeamCore ? '#38bdf8' : '#e879f9'
+      );
+      if (enemy.isBossBeamCore && enemy.bossBeamOwnerId !== undefined) {
+        const owner = this.enemies.find(
+          (b) => b.alive && b.id === enemy.bossBeamOwnerId
+        );
+        if (owner) {
+          owner.bossBeamCharge = 0;
+          owner.bossCastAnimTimer = 0;
+          owner.knockX += dirX * 210;
+          owner.knockY += dirY * 210;
+          owner.flashTimer = 0.1;
+        }
+      }
       this.juice.spawnFloatingText(
         enemy.x,
         enemy.y - 28,
-        '拦截!',
-        '#fde047',
-        1.2
+        enemy.isBossBeamCore ? '⚡ 光束打断!' : '拦截!',
+        enemy.isBossBeamCore ? '#38bdf8' : '#fde047',
+        enemy.isBossBeamCore ? 1.32 : 1.2
       );
       this.emitHud(true);
       return;
@@ -1968,7 +2033,9 @@ export class RoguelikeGame {
     }
 
     if (enemy.isBoss) {
-      // Boss 击破：全屏清屏 + [SPACE] 清屏次数 +1 + 回血/强化，随后无尽推进下一波
+      // Boss 击破：立即解除致盲，全屏清屏 + [SPACE] 清屏次数 +1 + 回血/强化，随后无尽推进下一波
+      this.blindTimer = 0;
+      this.blindFlashTimer = 0;
       this.screenClearCharges += 1;
       if (this.playerHp < this.playerMaxHp) {
         this.playerHp = Math.min(this.playerMaxHp, this.playerHp + 1);
@@ -2442,7 +2509,7 @@ export class RoguelikeGame {
   /** 刷怪器：保证同屏首字母尽量不重复，并按玩家 WPM 动态缩放移速 */
   private spawnEnemy(
     forceElite: boolean,
-    forcedKind?: Exclude<EnemyKind, 'elite' | 'boss_wizard'>
+    forcedKind?: Exclude<EnemyKind, 'elite' | 'boss_wizard' | 'boss_prism'>
   ): boolean {
     const activeInitials = this.collectActiveInitials();
 
@@ -2603,17 +2670,17 @@ export class RoguelikeGame {
 
     this.enemies.push({
       id: this.nextEnemyId++,
-      kind: 'boss_wizard',
+      kind: 'boss_prism',
       x: spawnX,
       y: spawnY,
       vx: 0,
       vy: 0,
-      radius: 38,
+      radius: 52,
       word,
       typedIndex: 0,
       speed: 26 * wpmScale,
-      knockResist: 0.3,
-      flying: false,
+      knockResist: 0.28,
+      flying: true,
       xpScale: 1.0,
       curveAmp: 0,
       curveFreq: 0,
@@ -2628,7 +2695,11 @@ export class RoguelikeGame {
       bossSkillCooldownMax: config.bossSkillCooldownMax,
       bossSkillCdFlashTimer: 0,
       bossCastAnimTimer: 0,
-      bossNextSkill: 'split',
+      bossNextSkill: 'beam',
+      bossBeamCharge: 0,
+      bossBeamChargeMax: 0,
+      bossBeamFireTimer: 0,
+      bossBeamTargetAngle: 0,
       shieldActive: false,
       flashTimer: 0,
       hitAnimTimer: 0,
@@ -2672,16 +2743,240 @@ export class RoguelikeGame {
     this.bossWizardAttackSprite.reset();
   }
 
-  /** 双技能交替：分裂召唤 ↔ 暗影飞弹 */
+  /** 四技能轮换：虚空光束 → 星渊致盲 → 分裂 3 字母小怪 → 暗影飞弹 */
   private castBossSkill(boss: Enemy): void {
-    const next = boss.bossNextSkill ?? 'split';
-    if (next === 'missiles') {
-      this.castBossMissileSkill(boss);
+    const next = boss.bossNextSkill ?? 'beam';
+    if (next === 'beam') {
+      this.castBossBeamSkill(boss);
+      boss.bossNextSkill = 'blind';
+    } else if (next === 'blind') {
+      this.castBossBlindSkill(boss);
       boss.bossNextSkill = 'split';
-    } else {
+    } else if (next === 'split') {
       this.castBossSplitSkill(boss);
       boss.bossNextSkill = 'missiles';
+    } else {
+      this.castBossMissileSkill(boss);
+      boss.bossNextSkill = 'beam';
     }
+  }
+
+  /** 棱镜 Boss 空间瞬移：留下紫金残影并闪现至战场另一侧 */
+  private performBossPhaseBlink(boss: Enemy): void {
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    const curAngle = Math.atan2(boss.y - cy, boss.x - cx);
+    const delta = (Math.random() < 0.5 ? 1 : -1) * (1.35 + Math.random() * 0.9);
+    const targetAngle = curAngle + delta;
+    const standoff = Math.min(205, Math.min(this.width, this.height) * 0.34);
+    const bounds = this.getArenaBounds(boss.radius);
+    const nextX = Math.max(
+      bounds.minX,
+      Math.min(bounds.maxX, cx + Math.cos(targetAngle) * standoff)
+    );
+    const nextY = Math.max(
+      bounds.minY + 32,
+      Math.min(bounds.maxY - 24, cy + Math.sin(targetAngle) * standoff)
+    );
+
+    for (let i = 0; i < 3; i++) {
+      const t = i / 3;
+      this.bossAfterimages.push({
+        x: boss.x + (nextX - boss.x) * t,
+        y: boss.y + (nextY - boss.y) * t,
+        life: 0.32 - i * 0.05,
+        maxLife: 0.32,
+      });
+    }
+    this.juice.spawnShockwave(boss.x, boss.y, 88, '#c084fc');
+    boss.x = nextX;
+    boss.y = nextY;
+    boss.scaleX = 0.65;
+    boss.scaleY = 1.38;
+    boss.flashTimer = 0.08;
+    audioManager.playBossBlink();
+    this.juice.spawnShockwave(boss.x, boss.y, 110, '#fde047');
+  }
+
+  /** 棱镜 Boss 新技能：星渊致盲（收窄玩家视野为聚光圈，并瞬移换位施压） */
+  private castBossBlindSkill(boss: Enemy): void {
+    boss.bossSkillCooldown = boss.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX;
+    boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
+    boss.bossCastAnimTimer = 0.85;
+
+    const duration = Math.min(6.0, 4.6 + (this.wave - 1) * 0.25);
+    this.blindTimer = Math.max(this.blindTimer, duration);
+    this.blindFlashTimer = 0.34;
+
+    if (boss.kind === 'boss_prism') {
+      this.performBossPhaseBlink(boss);
+    }
+
+    // 致盲同时在暗影外围放出 2 只 3 字母暗袭小怪，拉满视野受限的压迫感
+    this.spawnBossAmbushMinions(boss, 2);
+
+    audioManager.playBossBlind();
+    this.juice.spawnShockwave(this.width / 2, this.height / 2, 260, '#a855f7');
+    this.juice.addDirectionalShake(0, 1, 7);
+    this.juice.spawnFloatingText(
+      this.width / 2,
+      this.height / 2 - 64,
+      '👁️ 星渊致盲! 视野受限!',
+      '#e879f9',
+      1.32
+    );
+    this.emitHud(true);
+  }
+
+  /** 致盲暗袭小怪：在黑暗外围刷出少量 3 字母突袭怪 */
+  private spawnBossAmbushMinions(boss: Enemy, count: number): void {
+    const aliveMinions = this.enemies.reduce(
+      (n, e) => n + (e.alive && e.isBossMinion ? 1 : 0),
+      0
+    );
+    const spawnCount = Math.max(0, Math.min(count, BOSS_MINION_CAP - aliveMinions));
+    if (spawnCount <= 0) return;
+
+    const avgWpm = this.engine.getAverageWpm();
+    const wpmScale = Math.max(0.75, Math.min(1.85, avgWpm / 34));
+    const waveRamp = 1 + (this.wave - 1) * 0.1;
+    const baseAngle = Math.random() * Math.PI * 2;
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+
+    for (let i = 0; i < spawnCount; i++) {
+      const activeInitials = this.collectActiveInitials();
+      const word = pickThreeLetterWord({
+        words: this.engine.getUnlockedWords(),
+        unlockedLetters: this.engine.getUnlockedLetters(),
+        excludeInitials: activeInitials,
+      });
+      if (!word) break;
+
+      const ang = baseAngle + (i * Math.PI * 2) / spawnCount;
+      const distR = Math.max(210, Math.min(this.width, this.height) * 0.42);
+      const bounds = this.getArenaBounds(14);
+      const x = Math.max(bounds.minX, Math.min(bounds.maxX, cx + Math.cos(ang) * distR));
+      const y = Math.max(bounds.minY, Math.min(bounds.maxY, cy + Math.sin(ang) * distR));
+
+      this.enemies.push({
+        id: this.nextEnemyId++,
+        kind: i % 2 === 0 ? 'bat' : 'rat',
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        word,
+        typedIndex: 0,
+        speed: 52 * wpmScale * waveRamp,
+        knockResist: 1.2,
+        flying: i % 2 === 0,
+        xpScale: 0.6,
+        curveAmp: 0,
+        curveFreq: 0,
+        dashCooldown: 0,
+        dashActiveTimer: 0,
+        enraged: false,
+        isElite: false,
+        isBossMinion: true,
+        shieldActive: false,
+        flashTimer: 0.08,
+        hitAnimTimer: 0,
+        freezeTimer: 0,
+        burnAccum: 0,
+        scaleX: 1,
+        scaleY: 1,
+        knockX: 0,
+        knockY: 0,
+        animPhase: Math.random() * Math.PI * 2,
+        hasEnteredArena: true,
+        alive: true,
+      });
+      this.juice.spawnShockwave(x, y, 36, '#a855f7');
+    }
+    void boss;
+  }
+
+  /** 棱镜 Boss 招牌技：虚空蓄力光束（蓄力期间敲完核心打断词可破除，否则射出贯穿光束扣血） */
+  private castBossBeamSkill(boss: Enemy): void {
+    boss.bossSkillCooldown = boss.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX;
+    boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
+
+    // 若上一次蓄力尚未结束，不重复叠加
+    if ((boss.bossBeamCharge ?? 0) > 0) return;
+
+    const chargeDuration = Math.max(3.0, 4.3 - (this.wave - 1) * 0.25);
+    boss.bossBeamChargeMax = chargeDuration;
+    boss.bossBeamCharge = chargeDuration;
+    boss.bossCastAnimTimer = chargeDuration;
+    boss.bossBeamTargetAngle = Math.atan2(
+      this.height / 2 - (boss.y + 38),
+      this.width / 2 - boss.x
+    );
+
+    const activeInitials = this.collectActiveInitials();
+    const interruptWord =
+      this.engine.nextUniqueWord({
+        focusKey: this.engine.getWeakestKey(),
+        excludeInitials: activeInitials,
+        minLength: 3,
+        maxLength: 4,
+      }) ??
+      pickShortMissileWord({
+        words: this.engine.getUnlockedWords(),
+        unlockedLetters: this.engine.getUnlockedLetters(),
+        excludeInitials: activeInitials,
+      });
+
+    if (interruptWord) {
+      this.enemies.push({
+        id: this.nextEnemyId++,
+        kind: 'flying_eye',
+        x: boss.x,
+        y: boss.y + 44,
+        vx: 0,
+        vy: 0,
+        radius: 16,
+        word: interruptWord,
+        typedIndex: 0,
+        speed: 0,
+        knockResist: 0,
+        flying: true,
+        xpScale: 0.8,
+        curveAmp: 0,
+        curveFreq: 0,
+        dashCooldown: 0,
+        dashActiveTimer: 0,
+        enraged: false,
+        isElite: false,
+        isBossProjectile: true,
+        isBossBeamCore: true,
+        bossBeamOwnerId: boss.id,
+        shieldActive: false,
+        flashTimer: 0.08,
+        hitAnimTimer: 0,
+        freezeTimer: 0,
+        burnAccum: 0,
+        scaleX: 1,
+        scaleY: 1,
+        knockX: 0,
+        knockY: 0,
+        animPhase: 0,
+        hasEnteredArena: true,
+        alive: true,
+      });
+    }
+
+    audioManager.playBossBeamCharge();
+    this.juice.spawnShockwave(boss.x, boss.y + 38, 120, '#c084fc');
+    this.juice.spawnFloatingText(
+      boss.x,
+      boss.y - 76,
+      '⚡ 虚空光束蓄力! 敲词打断!',
+      '#fde047',
+      1.22
+    );
   }
 
   /** Boss 暗影飞弹：发射 2~3 枚短词追踪弹，必须凌空敲词拦截 */
@@ -2939,6 +3234,18 @@ export class RoguelikeGame {
     // 武器卡壳冷却始终推进（不受顿帧卡住）
     if (this.jamTimer > 0) {
       this.jamTimer = Math.max(0, this.jamTimer - dt);
+    }
+    if (this.blindTimer > 0) {
+      this.blindTimer = Math.max(0, this.blindTimer - dt);
+    }
+    if (this.blindFlashTimer > 0) {
+      this.blindFlashTimer = Math.max(0, this.blindFlashTimer - dt);
+    }
+    for (let i = this.bossAfterimages.length - 1; i >= 0; i--) {
+      this.bossAfterimages[i].life -= dt;
+      if (this.bossAfterimages[i].life <= 0) {
+        this.bossAfterimages.splice(i, 1);
+      }
     }
 
     // 处于 Hitstop 顿帧时暂停世界实体物理与移动，营造重击定格感
@@ -3254,15 +3561,57 @@ export class RoguelikeGame {
         if ((e.bossCastAnimTimer ?? 0) > 0) {
           e.bossCastAnimTimer = Math.max(0, (e.bossCastAnimTimer ?? 0) - dt);
         }
-        const skillTick = tickBossSkillCooldown(
-          e.bossSkillCooldown,
-          e.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX,
-          dt,
-          e.freezeTimer > 0
-        );
-        e.bossSkillCooldown = skillTick.cooldown;
-        if (skillTick.cast) {
-          this.castBossSkill(e);
+        if ((e.bossBeamFireTimer ?? 0) > 0) {
+          e.bossBeamFireTimer = Math.max(0, (e.bossBeamFireTimer ?? 0) - dt);
+        }
+        // 棱镜 Boss 虚空光束蓄力推进：蓄满未被打断则发射贯穿光束命中主角
+        if ((e.bossBeamCharge ?? 0) > 0) {
+          const chargeScale = e.freezeTimer > 0 ? 0.5 : 1;
+          e.bossBeamCharge = Math.max(0, (e.bossBeamCharge ?? 0) - dt * chargeScale);
+          e.bossBeamTargetAngle = Math.atan2(
+            cy - (e.y + 38),
+            cx - e.x
+          );
+          if (e.bossBeamCharge <= 0) {
+            // 清除对应的打断核心
+            for (const node of this.enemies) {
+              if (node.alive && node.isBossBeamCore && node.bossBeamOwnerId === e.id) {
+                node.alive = false;
+                if (this.lockedEnemyId === node.id) this.lockedEnemyId = null;
+              }
+            }
+            e.bossBeamFireTimer = 0.62;
+            e.bossCastAnimTimer = 0.62;
+            audioManager.playBossBeamFire();
+            this.juice.spawnShockwave(cx, cy, 150, '#c084fc');
+            this.juice.addDirectionalShake(
+              Math.cos(e.bossBeamTargetAngle),
+              Math.sin(e.bossBeamTargetAngle),
+              14
+            );
+            this.juice.spawnFloatingText(
+              cx,
+              cy - 54,
+              '💥 虚空光束命中!',
+              '#e879f9',
+              1.3
+            );
+            this.onPlayerHit(
+              Math.cos(e.bossBeamTargetAngle),
+              Math.sin(e.bossBeamTargetAngle)
+            );
+          }
+        } else {
+          const skillTick = tickBossSkillCooldown(
+            e.bossSkillCooldown,
+            e.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX,
+            dt * (e.enraged ? 1.35 : 1),
+            e.freezeTimer > 0
+          );
+          e.bossSkillCooldown = skillTick.cooldown;
+          if (skillTick.cast) {
+            this.castBossSkill(e);
+          }
         }
       }
       e.scaleX += (1 - e.scaleX) * Math.min(1, dt * 14);
@@ -3312,6 +3661,22 @@ export class RoguelikeGame {
             break;
           }
         }
+      }
+
+      // 虚空光束打断核心：紧随 Boss 下方核心位置，随 Boss 一同移动
+      if (e.isBossBeamCore) {
+        const owner = this.enemies.find(
+          (b) => b.alive && b.id === e.bossBeamOwnerId && (b.bossBeamCharge ?? 0) > 0
+        );
+        if (!owner) {
+          e.alive = false;
+          if (this.lockedEnemyId === e.id) this.lockedEnemyId = null;
+          this.enemies.splice(i, 1);
+          continue;
+        }
+        e.x = owner.x;
+        e.y = owner.y + 44;
+        continue;
       }
 
       // 暗影飞弹：稳定追踪主角，漏接撞上则凌空爆裂并扣 1 HP
@@ -3620,6 +3985,7 @@ export class RoguelikeGame {
       accuracy: totalKs > 0 ? Math.round((this.runHits / totalKs) * 100) : 100,
       elapsedSec: Math.floor(this.elapsedSec),
       jamRemaining: this.jamTimer,
+      blindRemaining: this.blindTimer,
       empUnlocked: empLv > 0,
       empCooldownRatio: empLv > 0 ? Math.min(1, this.empCooldown / empTotal) : 0,
       screenClearCharges: this.screenClearCharges,
@@ -3661,18 +4027,29 @@ export class RoguelikeGame {
     this.drawPlayer(ctx);
     this.drawHolyOrbit(ctx);
     this.drawEnemies(ctx);
+    this.drawBossPrismBeams(ctx);
     this.drawBossMissiles(ctx);
     this.juice.render(ctx);
     this.drawCrossSlashes(ctx);
 
-    // 单词框放在最上层，保证绝不被粒子或敌人遮挡
-    this.drawEnemyWordTags(ctx);
+    // 致盲暗影帷幕（压在怪物之上、词框之下，收窄玩家视野）
+    if (this.blindTimer > 0 || this.blindFlashTimer > 0) {
+      this.drawBlindOverlay(ctx);
+    }
 
     ctx.restore();
 
     if (this.wavePhase === 'boss_intro') {
       this.drawBossIntroCinematic(ctx);
+    } else if (this.wavePhase === 'boss_fight') {
+      this.drawBossFightBannerAndAtmosphere(ctx);
     }
+
+    // 单词框放在全画面最顶层（含 Boss 顶部血条之上），绝不被任何 UI 或特效遮挡
+    ctx.save();
+    ctx.translate(cam.x, cam.y);
+    this.drawEnemyWordTags(ctx);
+    ctx.restore();
 
     // 精准暴击子弹时间微蓝晕影
     if (this.isSlowMoActive()) {
@@ -3806,7 +4183,7 @@ export class RoguelikeGame {
     ctx.fill();
     ctx.restore();
 
-    const label = `⚠ WARNING · WAVE ${this.wave} BOSS 降临`;
+    const label = `⚠ WARNING · WAVE ${this.wave} 棱镜星渊领主 降临`;
     const fontSize = Math.max(13, Math.min(21, w / 32));
     ctx.save();
     ctx.font = `900 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -4623,6 +5000,29 @@ export class RoguelikeGame {
   }
 
   private drawEnemies(ctx: CanvasRenderingContext2D): void {
+    // 绘制棱镜 Boss 瞬移残影
+    if (
+      this.bossAfterimages.length > 0 &&
+      this.bossPrismCastImg.complete &&
+      this.bossPrismCastImg.naturalWidth > 0
+    ) {
+      const ghostSize = 196;
+      for (const ghost of this.bossAfterimages) {
+        const a = Math.max(0, ghost.life / ghost.maxLife) * 0.42;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = a;
+        ctx.drawImage(
+          this.bossPrismCastImg,
+          Math.round(ghost.x - ghostSize / 2),
+          Math.round(ghost.y - ghostSize / 2),
+          ghostSize,
+          ghostSize
+        );
+        ctx.restore();
+      }
+    }
+
     for (const e of this.enemies) {
       if (!e.alive || e.isBossProjectile) continue;
       const isLocked = e.id === this.lockedEnemyId;
@@ -4660,66 +5060,163 @@ export class RoguelikeGame {
       }
 
       const isTakingHit = e.hitAnimTimer > 0;
-      let animator: SpriteAnimator;
-      if (e.kind === 'boss_wizard') {
-        const moving = Math.hypot(e.vx, e.vy) > 12;
-        if (isTakingHit) animator = this.bossWizardHitSprite;
-        else if ((e.bossCastAnimTimer ?? 0) > 0) animator = this.bossWizardAttackSprite;
-        else if (moving || !e.hasEnteredArena) animator = this.bossWizardRunSprite;
-        else animator = this.bossWizardIdleSprite;
-      } else {
-        animator = this.getEnemyAnimator(e.kind, isTakingHit);
-      }
       const drawSize = this.getEnemyDrawSize(e.kind, e.isElite, !!e.isBoss);
-      // Kenji 与 Bandits 默认面朝左，其余魔物默认面朝右，统一面向中心玩家
-      const defaultLeft = DEFAULT_FACING_LEFT.has(e.kind);
-      const shouldFlip = defaultLeft ? e.x < this.width / 2 : flipX;
-      const spriteOffsetY = this.getEnemySpriteOffsetY(e);
+      if (e.kind === 'boss_prism') {
+        const isCharging = (e.bossBeamCharge ?? 0) > 0;
+        const isFiring = (e.bossBeamFireTimer ?? 0) > 0;
+        const isCasting = (e.bossCastAnimTimer ?? 0) > 0;
+        const isEmpowering = isCharging || isFiring || isCasting;
 
-      if (isTakingHit && animator.isReady()) {
-        const hitProg = Math.min(0.99, 1 - e.hitAnimTimer / 0.16);
-        const hitFrame = Math.floor(hitProg * animator.getFrameCount());
-        animator.drawFrame(
-          ctx,
-          hitFrame,
-          0,
-          spriteOffsetY,
-          drawSize,
-          drawSize,
-          shouldFlip,
-          1,
-          isFlashing
-        );
+        const hoverY =
+          Math.sin(e.animPhase * 0.72) * 7 - (isEmpowering ? 6 : 0);
+        const tilt = Math.max(-0.14, Math.min(0.14, e.vx * 0.0022));
+        const breath = 1 + Math.sin(e.animPhase * 1.15) * 0.035;
+        const empowerScale = isFiring ? 1.13 : isEmpowering ? 1.08 : 1;
+        const tremorX = isCharging ? (Math.random() - 0.5) * 4.5 : 0;
+        const tremorY = isCharging ? (Math.random() - 0.5) * 4.5 : 0;
+        const recoilShift = isFiring ? -10 * ((e.bossBeamFireTimer ?? 0) / 0.62) : 0;
+        const beamAng = e.bossBeamTargetAngle ?? 0;
+        const offsetX = tremorX + Math.cos(beamAng) * recoilShift;
+        const offsetY = hoverY + tremorY + Math.sin(beamAng) * recoilShift;
+
+        // 背后旋转星渊法环（施法/蓄力/狂暴时加速并点亮）
+        ctx.save();
+        ctx.translate(offsetX, offsetY);
+        ctx.globalCompositeOperation = 'lighter';
+        const haloR = isEmpowering ? 96 : e.enraged ? 88 : 80;
+        ctx.rotate(this.elapsedSec * (e.enraged ? 2.4 : isEmpowering ? 1.9 : 0.65));
+        ctx.strokeStyle = e.enraged
+          ? 'rgba(244, 63, 94, 0.72)'
+          : isEmpowering
+          ? 'rgba(253, 224, 71, 0.56)'
+          : 'rgba(168, 85, 247, 0.34)';
+        ctx.lineWidth = e.enraged || isEmpowering ? 2.6 : 1.5;
+        ctx.setLineDash([14, 8]);
+        ctx.beginPath();
+        ctx.arc(0, 0, haloR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        // 4 枚环绕棱镜碎晶（施法/狂暴时扩张提速）
+        ctx.save();
+        ctx.translate(offsetX, offsetY);
+        ctx.globalCompositeOperation = 'lighter';
+        for (let s = 0; s < 4; s++) {
+          const sa =
+            this.elapsedSec * (e.enraged ? 3.4 : isEmpowering ? 2.6 : 1.15) +
+            (s * Math.PI) / 2;
+          const srX = isEmpowering || e.enraged ? 104 : 88;
+          const srY = isEmpowering || e.enraged ? 58 : 46;
+          const sx = Math.cos(sa) * srX;
+          const sy = Math.sin(sa) * srY;
+          ctx.fillStyle = e.enraged
+            ? s % 2 === 0
+              ? '#fb7185'
+              : '#fde047'
+            : s % 2 === 0
+            ? '#fde047'
+            : '#e879f9';
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - 7);
+          ctx.lineTo(sx + 5, sy);
+          ctx.lineTo(sx, sy + 7);
+          ctx.lineTo(sx - 5, sy);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+
+        const baseImg =
+          isEmpowering &&
+          this.bossPrismCastImg.complete &&
+          this.bossPrismCastImg.naturalWidth > 0
+            ? this.bossPrismCastImg
+            : this.bossPrismIdleImg;
+
+        ctx.save();
+        ctx.translate(offsetX, offsetY);
+        ctx.rotate(tilt);
+        ctx.scale(breath * empowerScale, breath * empowerScale);
+        if (baseImg.complete && baseImg.naturalWidth > 0) {
+          const drawImg = isFlashing
+            ? getWhiteSilhouetteCanvas(baseImg) ?? baseImg
+            : baseImg;
+          ctx.drawImage(
+            drawImg,
+            Math.round(-drawSize / 2),
+            Math.round(-drawSize / 2),
+            drawSize,
+            drawSize
+          );
+        } else {
+          ctx.fillStyle = isFlashing ? '#ffffff' : '#c084fc';
+          ctx.beginPath();
+          ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       } else {
-        animator.draw(
-          ctx,
-          0,
-          spriteOffsetY,
-          drawSize,
-          drawSize,
-          shouldFlip,
-          (c) => {
-            if (isFlashing) {
-              c.fillStyle = '#ffffff';
-              c.fillRect(-e.radius, -e.radius, e.radius * 2, e.radius * 2);
-              return;
-            }
+        let animator: SpriteAnimator;
+        if (e.kind === 'boss_wizard') {
+          const moving = Math.hypot(e.vx, e.vy) > 12;
+          if (isTakingHit) animator = this.bossWizardHitSprite;
+          else if ((e.bossCastAnimTimer ?? 0) > 0) animator = this.bossWizardAttackSprite;
+          else if (moving || !e.hasEnteredArena) animator = this.bossWizardRunSprite;
+          else animator = this.bossWizardIdleSprite;
+        } else {
+          animator = this.getEnemyAnimator(e.kind, isTakingHit);
+        }
+        // Kenji 与 Bandits 默认面朝左，其余魔物默认面朝右，统一面向中心玩家
+        const defaultLeft = DEFAULT_FACING_LEFT.has(e.kind);
+        const shouldFlip = defaultLeft ? e.x < this.width / 2 : flipX;
+        const spriteOffsetY = this.getEnemySpriteOffsetY(e);
 
-            if (e.isElite) {
-              c.fillStyle = '#b91c1c';
-              c.fillRect(-16, -14, 32, 28);
-              c.fillStyle = '#fde047';
-              c.fillRect(-12, -20, 6, 6);
-              c.fillRect(6, -20, 6, 6);
-            } else {
-              c.fillStyle = '#e11d48';
-              c.fillRect(-12, -12, 24, 24);
-              c.fillStyle = '#4c0519';
-              c.fillRect(-8, -8, 16, 16);
-            }
-          },
-          isFlashing
-        );
+        if (isTakingHit && animator.isReady()) {
+          const hitProg = Math.min(0.99, 1 - e.hitAnimTimer / 0.16);
+          const hitFrame = Math.floor(hitProg * animator.getFrameCount());
+          animator.drawFrame(
+            ctx,
+            hitFrame,
+            0,
+            spriteOffsetY,
+            drawSize,
+            drawSize,
+            shouldFlip,
+            1,
+            isFlashing
+          );
+        } else {
+          animator.draw(
+            ctx,
+            0,
+            spriteOffsetY,
+            drawSize,
+            drawSize,
+            shouldFlip,
+            (c) => {
+              if (isFlashing) {
+                c.fillStyle = '#ffffff';
+                c.fillRect(-e.radius, -e.radius, e.radius * 2, e.radius * 2);
+                return;
+              }
+
+              if (e.isElite) {
+                c.fillStyle = '#b91c1c';
+                c.fillRect(-16, -14, 32, 28);
+                c.fillStyle = '#fde047';
+                c.fillRect(-12, -20, 6, 6);
+                c.fillRect(6, -20, 6, 6);
+              } else {
+                c.fillStyle = '#e11d48';
+                c.fillRect(-12, -12, 24, 24);
+                c.fillStyle = '#4c0519';
+                c.fillRect(-8, -8, 16, 16);
+              }
+            },
+            isFlashing
+          );
+        }
       }
 
       // 冰霜冻结覆层：真实像素冰块贴图（fx_ice_block.png）半透明包裹敌人
@@ -4774,9 +5271,172 @@ export class RoguelikeGame {
   }
 
   /** 暗影飞弹渲染：紫红能量核心 + 尾焰火花，纯 Canvas 渐变/多边形，零滤镜 / 零阴影 */
+  /** 绘制棱镜 Boss 虚空蓄力光束（蓄力预警射线 + 满能紫白贯穿光束，零滤镜/零阴影） */
+  private drawBossPrismBeams(ctx: CanvasRenderingContext2D): void {
+    const beamLen = Math.hypot(this.width, this.height);
+    for (const boss of this.enemies) {
+      if (!boss.alive || !boss.isBoss) continue;
+      const originX = boss.x;
+      const originY = boss.y + 38;
+      const ang =
+        boss.bossBeamTargetAngle ??
+        Math.atan2(this.height / 2 - originY, this.width / 2 - originX);
+
+      // 1) 蓄力阶段：预警走廊 + 聚能脉冲核心 + 充能环
+      if ((boss.bossBeamCharge ?? 0) > 0 && (boss.bossBeamChargeMax ?? 0) > 0) {
+        const progress = Math.max(
+          0,
+          Math.min(1, 1 - (boss.bossBeamCharge ?? 0) / (boss.bossBeamChargeMax ?? 1))
+        );
+        const pulse = 0.78 + Math.sin(this.elapsedSec * 22) * 0.22;
+        const endX = originX + Math.cos(ang) * beamLen;
+        const endY = originY + Math.sin(ang) * beamLen;
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+
+        // 紫色外层预警通道（随蓄力收窄变亮）
+        ctx.strokeStyle = `rgba(192, 132, 252, ${0.14 + progress * 0.28})`;
+        ctx.lineWidth = Math.max(6, 30 * (1 - progress * 0.55));
+        ctx.beginPath();
+        ctx.moveTo(originX, originY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        // 中心高能瞄准细线
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.35 + progress * 0.55) * pulse})`;
+        ctx.lineWidth = 1.5 + progress * 2.8;
+        ctx.beginPath();
+        ctx.moveTo(originX, originY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        // Boss 下方聚能核心球 + 蓄力圆环
+        const orbR = 10 + progress * 16;
+        ctx.fillStyle = `rgba(216, 180, 254, ${0.35 + progress * 0.45})`;
+        ctx.beginPath();
+        ctx.arc(originX, originY, orbR * 1.45, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(originX, originY, orbR * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(
+          originX,
+          originY,
+          26,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * progress
+        );
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 2) 发射阶段：巨型紫白贯穿星渊光束（复刻参考图视觉）
+      if ((boss.bossBeamFireTimer ?? 0) > 0) {
+        const alpha = Math.max(0, Math.min(1, (boss.bossBeamFireTimer ?? 0) / 0.62));
+        const endX = originX + Math.cos(ang) * beamLen;
+        const endY = originY + Math.sin(ang) * beamLen;
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.lineCap = 'round';
+
+        ctx.strokeStyle = `rgba(129, 140, 248, ${0.42 * alpha})`;
+        ctx.lineWidth = 54 * (0.65 + 0.35 * alpha);
+        ctx.beginPath();
+        ctx.moveTo(originX, originY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(216, 180, 254, ${0.78 * alpha})`;
+        ctx.lineWidth = 28 * (0.6 + 0.4 * alpha);
+        ctx.beginPath();
+        ctx.moveTo(originX, originY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 255, 255, ${0.98 * alpha})`;
+        ctx.lineWidth = 12 * alpha;
+        ctx.beginPath();
+        ctx.moveTo(originX, originY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        ctx.fillStyle = `rgba(255, 255, 255, ${0.95 * alpha})`;
+        ctx.beginPath();
+        ctx.arc(originX, originY, 26 * alpha, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  /** 获取当前致盲状态下的可视聚光半径（最后 0.85s 平滑散开恢复视野） */
+  private getBlindVisionRadius(): number {
+    if (this.blindTimer <= 0) return Infinity;
+    const baseRadius = 162 + Math.sin(this.elapsedSec * 5.2) * 8;
+    if (this.blindTimer < 0.85) {
+      const recover = 1 - this.blindTimer / 0.85;
+      const fullRadius = Math.hypot(this.width, this.height) * 0.72;
+      return baseRadius + (fullRadius - baseRadius) * (recover * recover);
+    }
+    return baseRadius;
+  }
+
+  /** 渲染 Boss 星渊致盲视野受限效果（纯径向渐变暗影帷幕，零滤镜/零阴影） */
+  private drawBlindOverlay(ctx: CanvasRenderingContext2D): void {
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    const maxR = Math.hypot(this.width, this.height) * 0.75;
+
+    if (this.blindTimer > 0) {
+      const visionR = this.getBlindVisionRadius();
+      const fadeAlpha =
+        this.blindTimer < 0.85 ? Math.max(0, this.blindTimer / 0.85) : 1;
+
+      ctx.save();
+      const grad = ctx.createRadialGradient(
+        cx,
+        cy,
+        Math.max(40, visionR * 0.52),
+        cx,
+        cy,
+        Math.max(visionR * 1.48, visionR + 80)
+      );
+      grad.addColorStop(0, 'rgba(6, 4, 16, 0)');
+      grad.addColorStop(0.62, `rgba(14, 6, 28, ${0.72 * fadeAlpha})`);
+      grad.addColorStop(1, `rgba(5, 3, 12, ${0.95 * fadeAlpha})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, this.width, this.height);
+
+      if (visionR < maxR * 0.85) {
+        ctx.strokeStyle = `rgba(192, 132, 252, ${0.26 * fadeAlpha})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(cx, cy, visionR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (this.blindFlashTimer > 0) {
+      const flashAlpha = (this.blindFlashTimer / 0.34) * 0.55;
+      ctx.save();
+      ctx.fillStyle = `rgba(232, 121, 249, ${flashAlpha})`;
+      ctx.fillRect(0, 0, this.width, this.height);
+      ctx.restore();
+    }
+  }
+
   private drawBossMissiles(ctx: CanvasRenderingContext2D): void {
     const missiles = this.enemies.filter(
-      (e) => e.alive && e.isBossProjectile
+      (e) => e.alive && e.isBossProjectile && !e.isBossBeamCore
     );
     if (missiles.length === 0) return;
 
@@ -4897,7 +5557,9 @@ export class RoguelikeGame {
       );
       const origX = Math.round(e.x - boxW / 2);
       const tagLift = e.isBoss
-        ? ENEMY_TAG_OFFSET_Y + 34
+        ? e.kind === 'boss_prism'
+          ? ENEMY_TAG_OFFSET_Y + 58
+          : ENEMY_TAG_OFFSET_Y + 34
         : ENEMY_TAG_OFFSET_Y;
       const origY = Math.round(
         e.y - e.radius - tagLift
@@ -4971,8 +5633,8 @@ export class RoguelikeGame {
       return a.dist - b.dist;
     });
 
-    // 4 轮 AABB 排斥求解，彻底消除同屏单词框重叠（同时避开左上羁绊栏区域）
-    const minY = 10;
+    // 4 轮 AABB 排斥求解，彻底消除同屏单词框重叠（Boss 战时避开顶部 Boss 总血条区域）
+    const minY = this.wavePhase === 'boss_fight' ? 58 : 10;
     const maxY = this.height - 10;
     for (let iter = 0; iter < 4; iter++) {
       for (let i = 0; i < tags.length; i++) {
@@ -5044,8 +5706,16 @@ export class RoguelikeGame {
       }
 
       ctx.save();
-      // 已锁定目标时，轻微降低其他非锁定标签透明度，聚焦视线
-      ctx.globalAlpha = hasLock && !t.isLocked ? 0.78 : 1;
+      // 致盲期间压暗聚光视野外的非锁定单词框，强化视野受限紧张感
+      let tagAlpha = hasLock && !t.isLocked ? 0.78 : 1;
+      if (this.blindTimer > 0 && !t.isLocked && !e?.isBossBeamCore) {
+        const visionR = this.getBlindVisionRadius();
+        if (t.dist > visionR) {
+          const over = Math.min(1, (t.dist - visionR) / 95);
+          tagAlpha = Math.min(tagAlpha, Math.max(0.15, 1 - over * 0.85));
+        }
+      }
+      ctx.globalAlpha = tagAlpha;
 
       ctx.save();
       // 低成本偏移底影，替代逐帧高斯模糊阴影。
@@ -5222,7 +5892,140 @@ export class RoguelikeGame {
     ctx.restore();
   }
 
-  /** 用 fillRect 绘制像素 U 形空格记号，不依赖字体中的空白字形。 */
+  /** Boss 战顶部压迫感大血条 + 四周星渊氛围暗角（纯 Canvas，零滤镜/零阴影） */
+  private drawBossFightBannerAndAtmosphere(ctx: CanvasRenderingContext2D): void {
+    const boss = this.enemies.find((e) => e.alive && e.isBoss);
+    if (!boss) return;
+
+    const w = this.width;
+    const h = this.height;
+    const enraged = boss.enraged;
+
+    // 1. 战场边缘星渊/猩红压迫暗角
+    ctx.save();
+    const edgeGrad = ctx.createRadialGradient(
+      w / 2,
+      h / 2,
+      Math.min(w, h) * 0.34,
+      w / 2,
+      h / 2,
+      Math.max(w, h) * 0.72
+    );
+    edgeGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    edgeGrad.addColorStop(
+      1,
+      enraged ? 'rgba(136, 19, 55, 0.34)' : 'rgba(46, 16, 101, 0.26)'
+    );
+    ctx.fillStyle = edgeGrad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+
+    // 2. 顶部居中魂系 Boss 总血条 + 下招技能预告充能条
+    const phasesTotal = Math.max(1, boss.bossPhasesTotal ?? 4);
+    const phasesRem = Math.max(1, boss.bossPhasesRemaining ?? 1);
+    const curPhaseRatio = Math.max(
+      0,
+      (boss.word.length - boss.typedIndex) / Math.max(1, boss.word.length)
+    );
+    const totalHpRatio = Math.max(
+      0,
+      Math.min(1, (phasesRem - 1 + curPhaseRatio) / phasesTotal)
+    );
+
+    const skillNameMap: Record<string, string> = {
+      beam: '虚空光束',
+      blind: '星渊致盲',
+      split: '分裂召唤',
+      missiles: '暗影飞弹',
+    };
+    const nextSkillLabel =
+      (boss.bossBeamCharge ?? 0) > 0
+        ? '⚡ 虚空光束蓄力中'
+        : `下招 · ${skillNameMap[boss.bossNextSkill ?? 'beam'] ?? '技能'}`;
+
+    const barW = Math.min(420, Math.max(240, Math.round(w * 0.52)));
+    const barX = Math.round((w - barW) / 2);
+    const barY = 26;
+    const barH = 10;
+
+    ctx.save();
+    ctx.font = '800 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.textBaseline = 'bottom';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = enraged ? '#fda4af' : '#fde047';
+    ctx.fillText(
+      enraged
+        ? `🔥 棱镜星渊领主 · 狂暴 (WAVE ${this.wave})`
+        : `✦ 棱镜星渊领主 · WAVE ${this.wave}`,
+      barX,
+      barY - 4
+    );
+
+    ctx.textAlign = 'right';
+    ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.fillStyle = (boss.bossBeamCharge ?? 0) > 0 ? '#fde047' : '#d8b4fe';
+    ctx.fillText(nextSkillLabel, barX + barW, barY - 4);
+
+    // 血条底槽
+    ctx.fillStyle = 'rgba(15, 7, 24, 0.88)';
+    this.roundRect(ctx, barX - 2, barY - 2, barW + 4, barH + 4, 4);
+    ctx.fill();
+
+    // 血条填充
+    const fillW = Math.round(barW * totalHpRatio);
+    if (fillW > 0) {
+      ctx.fillStyle = enraged ? '#f43f5e' : '#e11d48';
+      this.roundRect(ctx, barX, barY, fillW, barH, 3);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.fillRect(barX + 1, barY + 1, Math.max(0, fillW - 2), 2);
+    }
+
+    // 阶段分割刻度线
+    ctx.fillStyle = 'rgba(15, 7, 24, 0.85)';
+    for (let s = 1; s < phasesTotal; s++) {
+      const sx = Math.round(barX + (barW * s) / phasesTotal);
+      ctx.fillRect(sx, barY, 2, barH);
+    }
+
+    // 外框描边
+    ctx.strokeStyle = enraged
+      ? 'rgba(251, 113, 133, 0.92)'
+      : 'rgba(253, 224, 71, 0.72)';
+    ctx.lineWidth = 1.4;
+    this.roundRect(ctx, barX - 2, barY - 2, barW + 4, barH + 4, 4);
+    ctx.stroke();
+
+    // 下方紧凑技能充能细条
+    if (boss.bossSkillCooldownMax && boss.bossSkillCooldown !== undefined) {
+      const cdY = barY + barH + 5;
+      const cdH = 4;
+      const chargeRatio =
+        (boss.bossBeamCharge ?? 0) > 0 && (boss.bossBeamChargeMax ?? 0) > 0
+          ? 1 - (boss.bossBeamCharge ?? 0) / (boss.bossBeamChargeMax ?? 1)
+          : Math.max(
+              0,
+              Math.min(1, 1 - boss.bossSkillCooldown / boss.bossSkillCooldownMax)
+            );
+      ctx.fillStyle = 'rgba(15, 7, 24, 0.8)';
+      this.roundRect(ctx, barX, cdY, barW, cdH, 2);
+      ctx.fill();
+      const cdW = Math.round(barW * chargeRatio);
+      if (cdW > 0) {
+        const flashing = (boss.bossSkillCdFlashTimer ?? 0) > 0;
+        ctx.fillStyle = flashing
+          ? '#fde047'
+          : (boss.bossBeamCharge ?? 0) > 0
+          ? '#fb7185'
+          : '#c084fc';
+        this.roundRect(ctx, barX, cdY, cdW, cdH, 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  /** 用极简居中圆点（·）表示空格：未敲浅灰、已敲淡绿、待敲高亮金/青色。 */
   private drawSpaceMarker(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -5231,38 +6034,32 @@ export class RoguelikeGame {
     charWidth: number,
     state: 'typed' | 'current' | 'locked' | 'upcoming'
   ): void {
+    const centerX = x + charWidth / 2;
+    const centerY = boxY + boxH / 2 + 0.5;
+
     if (state === 'locked') {
       ctx.fillStyle = '#fde047';
-      this.roundRect(ctx, x - 1, boxY + 3, charWidth + 1, boxH - 6, 3);
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, 2.6, 0, Math.PI * 2);
       ctx.fill();
+      return;
     }
 
-    const markWidth = Math.max(5, Math.round(charWidth) - 3);
-    const left = Math.round(x + (charWidth - markWidth) / 2);
-    const centerY = Math.round(boxY + boxH / 2);
-    const color =
-      state === 'typed'
-        ? 'rgba(100, 116, 139, 0.62)'
-        : state === 'locked'
-        ? '#0f172a'
-        : state === 'current'
-        ? '#38bdf8'
-        : 'rgba(148, 163, 184, 0.8)';
-
-    ctx.fillStyle = color;
-    const armTop = centerY - 3;
-    const bottom = centerY + 2;
-    ctx.fillRect(left, armTop, 1.5, bottom - armTop + 1);
-    ctx.fillRect(left, bottom, markWidth, 1.5);
-    ctx.fillRect(left + markWidth - 1.5, armTop, 1.5, bottom - armTop + 1);
-
-    if (state === 'typed') {
-      ctx.fillStyle = 'rgba(74, 222, 128, 0.55)';
-      ctx.fillRect(left - 1, centerY, markWidth + 2, 1);
-    } else if (state === 'current') {
+    if (state === 'current') {
       ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(left - 1, boxY + boxH - 4, markWidth + 2, 1.5);
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      return;
     }
+
+    ctx.fillStyle =
+      state === 'typed'
+        ? 'rgba(74, 222, 128, 0.45)'
+        : 'rgba(148, 163, 184, 0.6)';
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, state === 'typed' ? 1.6 : 2.0, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   private roundRect(

@@ -203,25 +203,25 @@ test('Spacebar routing consumes spaces before EMP but still allows EMP otherwise
 test('endless wave config scales quota, boss phases, cooldowns and missiles', () => {
   assert.deepEqual(getWaveConfig(1), {
     quota: 10,
-    bossPhases: 3,
-    bossSkillCooldownMax: 14,
-    bossSkillInitialCooldown: 8.5,
-    missileCount: 2,
+    bossPhases: 4,
+    bossSkillCooldownMax: 9,
+    bossSkillInitialCooldown: 4.2,
+    missileCount: 3,
   });
   assert.equal(getWaveConfig(2).quota, 14);
   assert.equal(getWaveConfig(3).quota, 18);
   assert.equal(getWaveConfig(7).quota, 34);
   assert.equal(getWaveConfig(20).quota, 34);
-  assert.equal(getWaveConfig(3).bossPhases, 4);
-  assert.equal(getWaveConfig(5).bossPhases, 5);
-  assert.equal(getWaveConfig(99).bossPhases, 5);
-  assert.ok(Math.abs(getWaveConfig(3).bossSkillCooldownMax - 11.8) < 1e-9);
-  assert.equal(getWaveConfig(6).bossSkillCooldownMax, 8.5);
-  assert.ok(Math.abs(getWaveConfig(3).bossSkillInitialCooldown - 7.1) < 1e-9);
-  assert.equal(getWaveConfig(7).bossSkillInitialCooldown, 4.5);
+  assert.equal(getWaveConfig(3).bossPhases, 5);
+  assert.equal(getWaveConfig(5).bossPhases, 6);
+  assert.equal(getWaveConfig(99).bossPhases, 6);
+  assert.ok(Math.abs(getWaveConfig(3).bossSkillCooldownMax - 7.6) < 1e-9);
+  assert.equal(getWaveConfig(8).bossSkillCooldownMax, 5.5);
+  assert.ok(Math.abs(getWaveConfig(3).bossSkillInitialCooldown - 3.4) < 1e-9);
+  assert.equal(getWaveConfig(7).bossSkillInitialCooldown, 2.6);
   assert.deepEqual(
     [1, 2, 3, 4, 5, 6].map((wave) => getWaveConfig(wave).missileCount),
-    [2, 2, 3, 3, 3, 3]
+    [3, 3, 4, 4, 4, 4]
   );
 });
 

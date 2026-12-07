@@ -1034,6 +1034,140 @@ export class AudioManager {
     osc.stop(now + 0.1);
   }
 
+  /** 棱镜 Boss 虚空光束蓄力：上扬星渊共鸣音 */
+  public playBossBeamCharge(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.45);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(600, now);
+    lp.frequency.exponentialRampToValueAtTime(2400, now + 0.45);
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.32);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.5);
+  }
+
+  /** 棱镜 Boss 虚空光束发射：贯穿高频能量炮 + 深沉重低音轰鸣 */
+  public playBossBeamFire(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime;
+
+    const sub = ctx.createOscillator();
+    const sGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(150, now);
+    sub.frequency.exponentialRampToValueAtTime(30, now + 0.48);
+    sGain.gain.setValueAtTime(0.4, now);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    sub.connect(sGain);
+    sGain.connect(out);
+    sub.start(now);
+    sub.stop(now + 0.54);
+
+    const beam = ctx.createOscillator();
+    const bGain = ctx.createGain();
+    beam.type = 'sawtooth';
+    beam.frequency.setValueAtTime(920, now);
+    beam.frequency.exponentialRampToValueAtTime(220, now + 0.42);
+    bGain.gain.setValueAtTime(0.14, now);
+    bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    beam.connect(bGain);
+    bGain.connect(out);
+    beam.start(now);
+    beam.stop(now + 0.48);
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2400, now);
+    bp.frequency.exponentialRampToValueAtTime(480, now + 0.36);
+    bp.Q.value = 1.1;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.22, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.4);
+  }
+
+  /** 棱镜 Boss 星渊致盲：刺耳闪光高鸣 + 低沉暗影吞没感 */
+  public playBossBlind(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime;
+
+    // 高频致盲闪鸣（短暂耳鸣感，低音量不刺耳）
+    const ring = ctx.createOscillator();
+    const rGain = ctx.createGain();
+    ring.type = 'sine';
+    ring.frequency.setValueAtTime(1980, now);
+    ring.frequency.exponentialRampToValueAtTime(1320, now + 0.55);
+    rGain.gain.setValueAtTime(0.09, now);
+    rGain.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+    ring.connect(rGain);
+    rGain.connect(out);
+    ring.start(now);
+    ring.stop(now + 0.6);
+
+    // 暗影合拢低频吞没
+    const veil = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const vGain = ctx.createGain();
+    veil.type = 'sawtooth';
+    veil.frequency.setValueAtTime(220, now);
+    veil.frequency.exponentialRampToValueAtTime(46, now + 0.48);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(900, now);
+    lp.frequency.exponentialRampToValueAtTime(140, now + 0.48);
+    vGain.gain.setValueAtTime(0.24, now);
+    vGain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    veil.connect(lp);
+    lp.connect(vGain);
+    vGain.connect(out);
+    veil.start(now);
+    veil.stop(now + 0.54);
+  }
+
+  /** 棱镜 Boss 空间瞬移闪现音效 */
+  public playBossBlink(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const out = this.getOutputNode(ctx);
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.08);
+    osc.frequency.exponentialRampToValueAtTime(1180, now + 0.16);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
   /** 辟邪珠荡魔净化：清亮钟磬和弦 + 低频荡魔气浪 */
   public playWardingPurify(): void {
     const ctx = this.ensureContext();

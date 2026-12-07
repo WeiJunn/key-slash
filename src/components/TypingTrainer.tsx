@@ -328,7 +328,7 @@ export const TypingTrainer: React.FC<TypingTrainerProps> = ({
                   isWeakHighlight ? 'is-weak-char' : ''
                 } ${ch === ' ' ? 'is-space-char' : ''}`}
               >
-                {ch === ' ' ? '␣' : ch}
+                {ch === ' ' ? '·' : ch}
               </span>
             );
           })}
