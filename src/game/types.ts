@@ -93,7 +93,8 @@ export type EnemyKind =
   | 'mimic'
   | 'elite'
   | 'boss_wizard'
-  | 'boss_prism';
+  | 'boss_prism'
+  | 'boss_golem';
 
 /** 植物大战僵尸式波次状态机 */
 export type WavePhase = 'spawning' | 'clearing' | 'boss_intro' | 'boss_fight';
@@ -156,6 +157,24 @@ export interface Enemy {
   bossBeamOwnerId?: number;
   /** 是否由 Boss 分裂技能召唤出的小怪 */
   isBossMinion?: boolean;
+  /** Boss 召唤小怪 / 飞弹登场缓冲剩余时间（秒），期间移速 0.5× */
+  spawnGraceTimer?: number;
+  /** 石魔 Boss 当前施法动作序列帧 */
+  bossActionAnim?: 'ranged' | 'slam' | 'laser_cast' | 'armor_buff' | null;
+  /** 半血转阶段无敌：期间不可锁定、不可打字、不可受伤 */
+  bossInvulnerable?: boolean;
+  /** 转阶段是否已触发（每位 Boss 仅一次） */
+  bossIntermissionDone?: boolean;
+  /** 顺时针最外圈巡航进度 [0, 4) */
+  bossPerimeterT?: number;
+  /** 是否为转阶段星渊水晶 */
+  isBossCrystal?: boolean;
+  /** 星渊水晶归属 Boss ID */
+  crystalOwnerId?: number;
+  /** 星渊水晶自爆倒计时（秒） */
+  crystalTimer?: number;
+  /** 星渊水晶倒计时上限（秒） */
+  crystalMaxTimer?: number;
   /** 精英怪是否仍持有能量护盾（击破时触发碎盾特效） */
   shieldActive: boolean;
   /** 触发精英怪的薄弱字母 */

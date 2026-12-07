@@ -135,6 +135,7 @@ public/assets/ATTRIBUTIONS.md
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Monsters Creatures Fantasy 2 | https://luizmelo.itch.io/monsters-creatures-fantasy-2 | LuizMelo | CC0 1.0 | 是 | 否 | 2026-12-04 | `public/assets/third-party/luizmelo/monsters-creatures-fantasy-2/` |
 | Evil Wizard 2 | https://luizmelo.itch.io/evil-wizard-2 | LuizMelo | CC0 1.0 | 是 | 否 | 2026-12-05 | `public/assets/third-party/luizmelo/evil-wizard-2/` |
+| Boss: Mecha-Stone Golem [FREE] | https://darkpixel-kronovi.itch.io/mecha-golem-free | Kronovi- | Free Commercial | 是 | 建议 | 2026-12-07 | `public/assets/third-party/kronovi/mecha-stone-golem/` |
 
 ## 六、执行流程
 

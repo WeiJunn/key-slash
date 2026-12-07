@@ -5,7 +5,10 @@ import {
   applyBossSkillMistakePenalty,
   BOSS_SKILL_COOLDOWN_MAX,
   BOSS_SKILL_INITIAL_COOLDOWN,
+  BOSS_SPAWN_GRACE_SEC,
+  BOSS_SPAWN_GRACE_SPEED_SCALE,
   buildBossPhrase,
+  getPerimeterPoint,
   getWaveConfig,
   pickShortMissileWord,
   pickThreeLetterWord,
@@ -203,7 +206,7 @@ test('Spacebar routing consumes spaces before EMP but still allows EMP otherwise
 test('endless wave config scales quota, boss phases, cooldowns and missiles', () => {
   assert.deepEqual(getWaveConfig(1), {
     quota: 10,
-    bossPhases: 4,
+    bossPhases: 5,
     bossSkillCooldownMax: 9,
     bossSkillInitialCooldown: 4.2,
     missileCount: 3,
@@ -212,9 +215,10 @@ test('endless wave config scales quota, boss phases, cooldowns and missiles', ()
   assert.equal(getWaveConfig(3).quota, 18);
   assert.equal(getWaveConfig(7).quota, 34);
   assert.equal(getWaveConfig(20).quota, 34);
-  assert.equal(getWaveConfig(3).bossPhases, 5);
-  assert.equal(getWaveConfig(5).bossPhases, 6);
-  assert.equal(getWaveConfig(99).bossPhases, 6);
+  assert.equal(getWaveConfig(2).bossPhases, 5);
+  assert.equal(getWaveConfig(3).bossPhases, 6);
+  assert.equal(getWaveConfig(5).bossPhases, 7);
+  assert.equal(getWaveConfig(99).bossPhases, 7);
   assert.ok(Math.abs(getWaveConfig(3).bossSkillCooldownMax - 7.6) < 1e-9);
   assert.equal(getWaveConfig(8).bossSkillCooldownMax, 5.5);
   assert.ok(Math.abs(getWaveConfig(3).bossSkillInitialCooldown - 3.4) < 1e-9);
@@ -223,6 +227,76 @@ test('endless wave config scales quota, boss phases, cooldowns and missiles', ()
     [1, 2, 3, 4, 5, 6].map((wave) => getWaveConfig(wave).missileCount),
     [3, 3, 4, 4, 4, 4]
   );
+});
+
+test('spawn grace constants use an 0.8s half-speed buffer', () => {
+  assert.equal(BOSS_SPAWN_GRACE_SEC, 0.8);
+  assert.equal(BOSS_SPAWN_GRACE_SPEED_SCALE, 0.5);
+});
+
+test('perimeter point walks clockwise across top, right, bottom and left edges', () => {
+  const minX = 76;
+  const maxX = 884;
+  const minY = 128;
+  const maxY = 508;
+
+  assert.deepEqual(getPerimeterPoint(0, minX, maxX, minY, maxY), {
+    x: minX,
+    y: minY,
+  });
+  assert.deepEqual(getPerimeterPoint(0.5, minX, maxX, minY, maxY), {
+    x: (minX + maxX) / 2,
+    y: minY,
+  });
+  assert.deepEqual(getPerimeterPoint(1, minX, maxX, minY, maxY), {
+    x: maxX,
+    y: minY,
+  });
+  assert.deepEqual(getPerimeterPoint(1.5, minX, maxX, minY, maxY), {
+    x: maxX,
+    y: (minY + maxY) / 2,
+  });
+  assert.deepEqual(getPerimeterPoint(2, minX, maxX, minY, maxY), {
+    x: maxX,
+    y: maxY,
+  });
+  assert.deepEqual(getPerimeterPoint(2.5, minX, maxX, minY, maxY), {
+    x: (minX + maxX) / 2,
+    y: maxY,
+  });
+  assert.deepEqual(getPerimeterPoint(3, minX, maxX, minY, maxY), {
+    x: minX,
+    y: maxY,
+  });
+  assert.deepEqual(getPerimeterPoint(3.5, minX, maxX, minY, maxY), {
+    x: minX,
+    y: (minY + maxY) / 2,
+  });
+});
+
+test('perimeter point wraps normalized progress and keeps clockwise direction', () => {
+  const minX = 0;
+  const maxX = 100;
+  const minY = 0;
+  const maxY = 50;
+
+  assert.deepEqual(getPerimeterPoint(4, minX, maxX, minY, maxY), {
+    x: 0,
+    y: 0,
+  });
+  assert.deepEqual(getPerimeterPoint(-0.25, minX, maxX, minY, maxY), {
+    x: 0,
+    y: 12.5,
+  });
+
+  const top = getPerimeterPoint(0.25, minX, maxX, minY, maxY);
+  const right = getPerimeterPoint(1.25, minX, maxX, minY, maxY);
+  const bottom = getPerimeterPoint(2.25, minX, maxX, minY, maxY);
+  const left = getPerimeterPoint(3.25, minX, maxX, minY, maxY);
+  assert.ok(top.x > 0 && top.y === minY);
+  assert.ok(right.x === maxX && right.y > minY);
+  assert.ok(bottom.x < maxX && bottom.y === maxY);
+  assert.ok(left.x === minX && left.y < maxY);
 });
 
 test('short missile picker returns 2-3 unlocked letters with free initials', () => {

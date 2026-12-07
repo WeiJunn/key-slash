@@ -8,8 +8,11 @@ import {
   BOSS_MINION_CAP,
   BOSS_SKILL_COOLDOWN_MAX,
   BOSS_SKILL_FLASH_DURATION,
+  BOSS_SPAWN_GRACE_SEC,
+  BOSS_SPAWN_GRACE_SPEED_SCALE,
   BOSS_SPLIT_COUNT,
   buildBossPhrase,
+  getPerimeterPoint,
   getWaveConfig,
   pickShortMissileWord,
   pickThreeLetterWord,
@@ -122,6 +125,7 @@ const ENEMY_ACCENT_COLORS: Record<EnemyKind, string> = {
   elite: '#f43f5e',
   boss_wizard: '#c084fc',
   boss_prism: '#f59e0b',
+  boss_golem: '#22d3ee',
 };
 
 const NORMAL_ENEMY_DRAW_SIZES: Record<Exclude<EnemyKind, 'elite'>, number> = {
@@ -137,6 +141,7 @@ const NORMAL_ENEMY_DRAW_SIZES: Record<Exclude<EnemyKind, 'elite'>, number> = {
   mimic: 280,
   boss_wizard: 280,
   boss_prism: 196,
+  boss_golem: 270,
 };
 
 /** 从实际序列帧的 alpha 包围盒测得，只用于视觉标记，不参与碰撞判定 */
@@ -173,6 +178,12 @@ const ENEMY_VISUAL_PROFILES: Record<EnemyKind, EnemyVisualProfile> = {
     height: 0.92,
     centerX: 0,
     centerY: 0,
+  },
+  boss_golem: {
+    width: 0.48,
+    height: 0.47,
+    centerX: -0.01,
+    centerY: -0.035,
   },
 };
 
@@ -581,6 +592,80 @@ export class RoguelikeGame {
     loop: false,
   });
 
+  // 远古机甲石魔 Boss（Kronovi-，100×100 单帧，10×10 网格，默认朝右）
+  public readonly bossGolemIdleSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/mecha-stone-golem/character_sheet.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 4,
+    row: 0,
+    fps: 8,
+    loop: true,
+  });
+  public readonly bossGolemGlowingSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/mecha-stone-golem/character_sheet.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 8,
+    row: 1,
+    fps: 12,
+    loop: true,
+  });
+  public readonly bossGolemRangedSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/mecha-stone-golem/character_sheet.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 9,
+    row: 2,
+    fps: 14,
+    loop: false,
+  });
+  public readonly bossGolemBlockSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/mecha-stone-golem/character_sheet.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 8,
+    row: 3,
+    fps: 10,
+    loop: true,
+  });
+  public readonly bossGolemSlamSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/mecha-stone-golem/character_sheet.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 7,
+    row: 4,
+    fps: 12,
+    loop: false,
+  });
+  public readonly bossGolemLaserCastSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/mecha-stone-golem/character_sheet.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 7,
+    row: 5,
+    fps: 12,
+    loop: false,
+  });
+  public readonly bossGolemArmorBuffSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/mecha-stone-golem/character_sheet.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 10,
+    row: 6,
+    fps: 12,
+    loop: false,
+  });
+  public readonly bossGolemDeathSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/mecha-stone-golem/character_sheet.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 10,
+    row: 7,
+    fps: 12,
+    loop: false,
+  });
+
   // 真实 CC0 / 开源像素弹道、特效与旋转金币贴图
   private readonly fxFireballImg = new Image();
   private readonly fxMagicOrbImg = new Image();
@@ -801,6 +886,10 @@ export class RoguelikeGame {
       case 'boss_wizard':
       case 'boss_prism':
         return isTakingHit ? this.bossWizardHitSprite : this.bossWizardIdleSprite;
+      case 'boss_golem':
+        return isTakingHit
+          ? this.bossGolemArmorBuffSprite
+          : this.bossGolemIdleSprite;
     }
   }
 
@@ -831,6 +920,8 @@ export class RoguelikeGame {
       case 'boss_wizard':
       case 'boss_prism':
         return this.bossWizardDeathSprite;
+      case 'boss_golem':
+        return this.bossGolemDeathSprite;
     }
   }
 
@@ -839,6 +930,7 @@ export class RoguelikeGame {
     isElite: boolean,
     isBoss: boolean
   ): number {
+    if (kind === 'boss_golem') return 270;
     if (kind === 'boss_prism') return 196;
     if (isBoss || kind === 'boss_wizard') return 280;
     if (isElite || kind === 'elite') return 156;
@@ -862,6 +954,7 @@ export class RoguelikeGame {
   }
 
   private getEnemyDeathDuration(kind: EnemyKind, isElite: boolean): number {
+    if (kind === 'boss_golem') return 0.86;
     if (kind === 'boss_wizard') return 0.7;
     if (isElite || kind === 'elite') return 0.56;
     if (kind === 'slime') return 0.82;
@@ -1237,6 +1330,10 @@ export class RoguelikeGame {
     }
 
     let target = this.getLockedEnemy();
+    if (target?.bossInvulnerable) {
+      this.lockedEnemyId = null;
+      target = null;
+    }
 
     // 若当前未锁定任何目标，先检查首字母匹配的互动机关，再查最近匹配敌人（首字母全局严格唯一）
     if (!target) {
@@ -1342,7 +1439,11 @@ export class RoguelikeGame {
 
     // 打错惩罚：当场上有存活 Boss 时，立即扣减其下一次技能剩余 CD。
     const boss = this.enemies.find(
-      (e) => e.alive && e.isBoss && e.bossSkillCooldown !== undefined
+      (e) =>
+        e.alive &&
+        e.isBoss &&
+        !e.bossInvulnerable &&
+        e.bossSkillCooldown !== undefined
     );
     if (boss) {
       boss.bossSkillCooldown = applyBossSkillMistakePenalty(
@@ -1649,8 +1750,25 @@ export class RoguelikeGame {
         if (enemy.kind === 'boss_prism') {
           this.performBossPhaseBlink(enemy);
         }
-        // 进入最后一段血量：Boss 狂暴觉醒，立刻倾泻一波暗影飞弹！
-        if (enemy.bossPhasesRemaining === 1 && !enemy.enraged) {
+        if (enemy.kind === 'boss_golem') {
+          const totalPhases = enemy.bossPhasesTotal ?? 5;
+          if (
+            !enemy.bossIntermissionDone &&
+            enemy.bossPhasesRemaining === Math.floor(totalPhases / 2)
+          ) {
+            this.triggerBossIntermission(enemy);
+            this.emitHud(true);
+            return;
+          }
+          this.juice.spawnFloatingText(
+            enemy.x,
+            enemy.y - 46,
+            `BOSS 破防! 剩余 ${enemy.bossPhasesRemaining} 段`,
+            '#fde047',
+            1.25
+          );
+        } else if (enemy.bossPhasesRemaining === 1 && !enemy.enraged) {
+          // 旧棱镜 Boss 进入最后一段血量：狂暴觉醒并倾泻一波暗影飞弹
           enemy.enraged = true;
           audioManager.playBossEntrance();
           this.juice.spawnShockwave(enemy.x, enemy.y, 240, '#f43f5e');
@@ -1723,6 +1841,12 @@ export class RoguelikeGame {
     enemy.alive = false;
     if (this.lockedEnemyId === enemy.id) {
       this.lockedEnemyId = null;
+    }
+
+    // 转阶段星渊水晶：敲完词立即碎裂并检查是否全部破盾
+    if (enemy.isBossCrystal) {
+      this.shatterBossCrystal(enemy, dirX, dirY);
+      return;
     }
 
     // 暗影飞弹 / 虚空光束打断核心：凌空敲完短词即爆碎拦截
@@ -2509,7 +2633,10 @@ export class RoguelikeGame {
   /** 刷怪器：保证同屏首字母尽量不重复，并按玩家 WPM 动态缩放移速 */
   private spawnEnemy(
     forceElite: boolean,
-    forcedKind?: Exclude<EnemyKind, 'elite' | 'boss_wizard' | 'boss_prism'>
+    forcedKind?: Exclude<
+      EnemyKind,
+      'elite' | 'boss_wizard' | 'boss_prism' | 'boss_golem'
+    >
   ): boolean {
     const activeInitials = this.collectActiveInitials();
 
@@ -2612,6 +2739,10 @@ export class RoguelikeGame {
       this.lockedEnemyId = null;
       return null;
     }
+    if (found.bossInvulnerable) {
+      this.lockedEnemyId = null;
+      return null;
+    }
     return found;
   }
 
@@ -2667,18 +2798,35 @@ export class RoguelikeGame {
     const avgWpm = this.engine.getAverageWpm();
     const wpmScale = Math.max(0.65, Math.min(1.6, avgWpm / 35));
     const config = getWaveConfig(this.wave);
+    const patrol = this.getBossPatrolBounds();
+    const clampedSpawnY = Math.max(
+      patrol.minY,
+      Math.min(patrol.maxY, spawnY)
+    );
+    const edgeSpan = Math.max(1, patrol.maxY - patrol.minY);
+    const startT =
+      spawnX < this.width / 2
+        ? 3 + (patrol.maxY - clampedSpawnY) / edgeSpan
+        : 1 + (clampedSpawnY - patrol.minY) / edgeSpan;
+    const startPoint = getPerimeterPoint(
+      startT,
+      patrol.minX,
+      patrol.maxX,
+      patrol.minY,
+      patrol.maxY
+    );
 
     this.enemies.push({
       id: this.nextEnemyId++,
-      kind: 'boss_prism',
-      x: spawnX,
-      y: spawnY,
+      kind: 'boss_golem',
+      x: startPoint.x,
+      y: startPoint.y,
       vx: 0,
       vy: 0,
-      radius: 52,
+      radius: 48,
       word,
       typedIndex: 0,
-      speed: 26 * wpmScale,
+      speed: 30 * wpmScale,
       knockResist: 0.28,
       flying: true,
       xpScale: 1.0,
@@ -2695,11 +2843,15 @@ export class RoguelikeGame {
       bossSkillCooldownMax: config.bossSkillCooldownMax,
       bossSkillCdFlashTimer: 0,
       bossCastAnimTimer: 0,
+      bossActionAnim: null,
       bossNextSkill: 'beam',
       bossBeamCharge: 0,
       bossBeamChargeMax: 0,
       bossBeamFireTimer: 0,
       bossBeamTargetAngle: 0,
+      bossInvulnerable: false,
+      bossIntermissionDone: false,
+      bossPerimeterT: startT % 4,
       shieldActive: false,
       flashTimer: 0,
       hitAnimTimer: 0,
@@ -2737,20 +2889,65 @@ export class RoguelikeGame {
     };
   }
 
-  /** 播放 Boss 施法动作（attack1），让召唤/飞弹有明确的挥杖前摇 */
-  private startBossCastAnimation(boss: Enemy): void {
-    boss.bossCastAnimTimer = BOSS_CAST_ANIM_DURATION;
-    this.bossWizardAttackSprite.reset();
+  /** Boss 最外圈顺时针巡航矩形：远离中心、避开顶部 Boss 血条与底部边缘 */
+  private getBossPatrolBounds(): {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } {
+    const minX = 76;
+    const maxX = Math.max(76, this.width - 76);
+    const minY = 128;
+    const maxY = Math.max(128, this.height - 72);
+    return { minX, maxX, minY, maxY };
   }
 
-  /** 四技能轮换：虚空光束 → 星渊致盲 → 分裂 3 字母小怪 → 暗影飞弹 */
+  /** 播放 Boss 施法动作（attack1），让召唤/飞弹有明确的挥杖前摇 */
+  private startBossCastAnimation(
+    boss: Enemy,
+    action?: Enemy['bossActionAnim']
+  ): void {
+    boss.bossCastAnimTimer = BOSS_CAST_ANIM_DURATION;
+    this.bossWizardAttackSprite.reset();
+    if (boss.kind !== 'boss_golem' || !action) return;
+    boss.bossActionAnim = action;
+    if (action === 'ranged') this.bossGolemRangedSprite.reset();
+    else if (action === 'slam') this.bossGolemSlamSprite.reset();
+    else if (action === 'laser_cast') this.bossGolemLaserCastSprite.reset();
+    else if (action === 'armor_buff') this.bossGolemArmorBuffSprite.reset();
+  }
+
+  /**
+   * P1 三技能轮换：虚空激光 → 分裂 3 字母小怪 → 暗影飞弹。
+   * P2 狂暴阶段交替两套复合连招：致盲+飞弹 / 激光+分裂。
+   */
   private castBossSkill(boss: Enemy): void {
-    const next = boss.bossNextSkill ?? 'beam';
+    if (boss.bossInvulnerable) return;
+
+    if (boss.enraged) {
+      const combo: 'blind' | 'beam' =
+        boss.bossNextSkill === 'beam' ? 'beam' : 'blind';
+      if (combo === 'blind') {
+        this.castBossBlindSkill(boss);
+        this.castBossMissileSkill(boss);
+        boss.bossNextSkill = 'beam';
+      } else {
+        this.castBossBeamSkill(boss);
+        this.castBossSplitSkill(boss);
+        boss.bossNextSkill = 'blind';
+      }
+      return;
+    }
+
+    const next =
+      boss.bossNextSkill === 'split' ||
+      boss.bossNextSkill === 'missiles' ||
+      boss.bossNextSkill === 'beam'
+        ? boss.bossNextSkill
+        : 'beam';
     if (next === 'beam') {
       this.castBossBeamSkill(boss);
-      boss.bossNextSkill = 'blind';
-    } else if (next === 'blind') {
-      this.castBossBlindSkill(boss);
       boss.bossNextSkill = 'split';
     } else if (next === 'split') {
       this.castBossSplitSkill(boss);
@@ -2759,6 +2956,271 @@ export class RoguelikeGame {
       this.castBossMissileSkill(boss);
       boss.bossNextSkill = 'beam';
     }
+  }
+
+  /** 半血转阶段：Boss 无敌蜷缩到正上方外缘，并刷出 3 颗星渊水晶 */
+  private triggerBossIntermission(boss: Enemy): void {
+    if (boss.bossIntermissionDone) return;
+    boss.bossIntermissionDone = true;
+    boss.bossInvulnerable = true;
+    boss.bossBeamCharge = 0;
+    boss.bossBeamFireTimer = 0;
+    boss.bossCastAnimTimer = 0;
+    boss.bossActionAnim = null;
+    boss.bossSkillCooldown = 2.6;
+    if (this.lockedEnemyId === boss.id) this.lockedEnemyId = null;
+
+    // 转阶段聚焦水晶：清空残留召唤物/飞弹，保证 3 颗水晶首字母唯一且视线清晰
+    for (const e of this.enemies) {
+      if (!e.alive || e.id === boss.id) continue;
+      if (e.isBossMinion || e.isBossProjectile) {
+        e.alive = false;
+        if (this.lockedEnemyId === e.id) this.lockedEnemyId = null;
+      }
+    }
+
+    boss.x = this.width / 2;
+    boss.y = 132;
+    boss.bossPerimeterT = 0.5;
+    boss.vx = 0;
+    boss.vy = 0;
+    boss.knockX = 0;
+    boss.knockY = 0;
+    boss.scaleX = 1;
+    boss.scaleY = 1;
+    this.bossGolemBlockSprite.reset();
+
+    audioManager.playBossEntrance();
+    this.juice.spawnShockwave(boss.x, boss.y, 230, '#22d3ee');
+    this.juice.spawnShockwave(boss.x, boss.y, 150, '#fde047');
+    this.juice.spawnFloatingText(
+      this.width / 2,
+      this.height / 2 - 96,
+      '🛡️ 转阶段! 限时击碎 4 颗星渊水晶破盾!',
+      '#7dd3fc',
+      1.42
+    );
+
+    this.spawnBossCrystals(boss);
+    this.emitHud(true);
+  }
+
+  /** 在四角外围位置刷出 4 颗 5~6 字母星渊水晶，倒计时紧凑并随波次收紧 */
+  private spawnBossCrystals(boss: Enemy): void {
+    const leftX = 86;
+    const rightX = Math.max(leftX, this.width - leftX);
+    const upperY = Math.max(168, Math.round(this.height * 0.36));
+    const lowerY = Math.max(upperY + 90, this.height - 92);
+    const positions = [
+      { x: leftX, y: upperY },
+      { x: rightX, y: upperY },
+      { x: Math.max(leftX + 54, Math.round(this.width * 0.28)), y: lowerY },
+      { x: Math.min(rightX - 54, Math.round(this.width * 0.72)), y: lowerY },
+    ];
+    const crystalDuration = Math.max(6.8, 9.2 - (this.wave - 1) * 0.45);
+    const excludeInitials = this.collectActiveInitials(boss.id);
+
+    for (const pos of positions) {
+      const word = this.pickBossCrystalWord(excludeInitials);
+      if (!word) break;
+      excludeInitials.add(word[0]);
+      this.enemies.push({
+        id: this.nextEnemyId++,
+        kind: 'flying_eye',
+        x: pos.x,
+        y: pos.y,
+        vx: 0,
+        vy: 0,
+        radius: 18,
+        word,
+        typedIndex: 0,
+        speed: 0,
+        knockResist: 0,
+        flying: true,
+        xpScale: 0,
+        curveAmp: 0,
+        curveFreq: 0,
+        dashCooldown: 0,
+        dashActiveTimer: 0,
+        enraged: false,
+        isElite: false,
+        isBossProjectile: true,
+        isBossCrystal: true,
+        crystalOwnerId: boss.id,
+        crystalTimer: crystalDuration,
+        crystalMaxTimer: crystalDuration,
+        shieldActive: false,
+        flashTimer: 0,
+        hitAnimTimer: 0,
+        freezeTimer: 0,
+        burnAccum: 0,
+        scaleX: 1,
+        scaleY: 1,
+        knockX: 0,
+        knockY: 0,
+        animPhase: Math.random() * Math.PI * 2,
+        hasEnteredArena: true,
+        alive: true,
+      });
+      this.juice.spawnShockwave(pos.x, pos.y, 78, '#22d3ee');
+      this.juice.spawnFloatingText(
+        pos.x,
+        pos.y - 44,
+        '💎 星渊水晶!',
+        '#67e8f9',
+        1.15
+      );
+    }
+
+    if (!this.enemies.some((e) => e.alive && e.isBossCrystal)) {
+      // 极端词库兜底：没有可生成的水晶时直接破盾，避免转阶段软锁
+      this.tryFinishBossIntermission(boss.id);
+    }
+  }
+
+  /** 生成 5~6 字母、首字母未占用的高难水晶词；词库不可用时用已解锁字母合成。 */
+  private pickBossCrystalWord(excludeInitials: Set<string>): string | null {
+    const candidate = this.engine.nextUniqueWord({
+      focusKey: this.engine.getWeakestKey(),
+      excludeInitials,
+      minLength: 5,
+      maxLength: 6,
+    });
+    const normalized = (candidate ?? '').toLowerCase().replace(/[^a-z]/g, '');
+    if (
+      normalized.length >= 5 &&
+      normalized.length <= 6 &&
+      !excludeInitials.has(normalized[0])
+    ) {
+      return normalized;
+    }
+
+    const letters = this.engine
+      .getUnlockedLetters()
+      .map((letter) => letter.toLowerCase());
+    const first = letters.find((letter) => !excludeInitials.has(letter));
+    if (!first) return null;
+    const rest = letters.filter((letter) => letter !== first);
+    const pick = (idx: number) => rest[idx % Math.max(1, rest.length)] ?? first;
+    return `${first}${pick(0)}${pick(1)}${pick(2)}${pick(3)}`;
+  }
+
+  /** 转阶段护盾裂隙骚扰：发射 1 枚追踪暗影飞弹逼迫玩家切火保命 */
+  private spawnIntermissionHarassMissile(boss: Enemy): void {
+    const excludeInitials = this.collectActiveInitials();
+    const word = pickShortMissileWord({
+      words: this.engine.getUnlockedWords(),
+      unlockedLetters: this.engine.getUnlockedLetters(),
+      excludeInitials,
+    });
+    if (!word) return;
+
+    const avgWpm = this.engine.getAverageWpm();
+    const wpmScale = Math.max(0.75, Math.min(1.85, avgWpm / 34));
+    const speed = (68 + (this.wave - 1) * 5) * wpmScale;
+    const x = boss.x + (Math.random() - 0.5) * 60;
+    const y = boss.y + 42;
+
+    this.enemies.push({
+      id: this.nextEnemyId++,
+      kind: 'flying_eye',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius: 14,
+      word,
+      typedIndex: 0,
+      speed,
+      knockResist: 0.45,
+      flying: true,
+      xpScale: 0,
+      curveAmp: 0,
+      curveFreq: 0,
+      dashCooldown: 0,
+      dashActiveTimer: 0,
+      enraged: false,
+      isElite: false,
+      isBossProjectile: true,
+      spawnGraceTimer: BOSS_SPAWN_GRACE_SEC,
+      shieldActive: false,
+      flashTimer: 0.08,
+      hitAnimTimer: 0,
+      freezeTimer: 0,
+      burnAccum: 0,
+      scaleX: 1,
+      scaleY: 1,
+      knockX: 0,
+      knockY: 0,
+      animPhase: Math.random() * Math.PI * 2,
+      hasEnteredArena: true,
+      alive: true,
+    });
+    audioManager.playBossMissileLaunch();
+    this.juice.spawnShockwave(x, y, 52, '#e879f9');
+  }
+
+  /** 水晶敲碎或自爆后，若 Boss 已无存活水晶则破盾进入 P2 狂暴阶段 */
+  private tryFinishBossIntermission(ownerId?: number): void {
+    if (ownerId === undefined) return;
+    const boss = this.enemies.find(
+      (e) => e.alive && e.id === ownerId && e.isBoss
+    );
+    if (!boss || !boss.bossInvulnerable) return;
+    if (
+      this.enemies.some(
+        (e) => e.alive && e.isBossCrystal && e.crystalOwnerId === ownerId
+      )
+    ) {
+      return;
+    }
+
+    boss.bossInvulnerable = false;
+    boss.enraged = true;
+    boss.bossCastAnimTimer = 0.9;
+    boss.bossActionAnim = 'armor_buff';
+    boss.bossSkillCooldown = 2.4;
+    boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
+    boss.bossNextSkill = 'blind';
+    boss.bossPerimeterT = 0.5;
+    this.bossGolemArmorBuffSprite.reset();
+    audioManager.playShieldBreak();
+    audioManager.playSeismicSlam();
+    this.juice.spawnShockwave(boss.x, boss.y, 260, '#fb7185');
+    this.juice.spawnShockwave(boss.x, boss.y, 170, '#fde047');
+    this.juice.addDirectionalShake(0, 1, 13);
+    this.juice.spawnFloatingText(
+      this.width / 2,
+      this.height / 2 - 96,
+      '🔥 护盾破碎 · P2 狂暴阶段!',
+      '#fb7185',
+      1.5
+    );
+    this.emitHud(true);
+  }
+
+  /** 敲碎星渊水晶：碎盾音效、冲击波与破盾检查 */
+  private shatterBossCrystal(
+    crystal: Enemy,
+    dirX: number,
+    dirY: number
+  ): void {
+    this.kills += 1;
+    this.manualKills += 1;
+    this.awardFlow(16);
+    this.engine.recordWordCompleted();
+    audioManager.playShieldBreak();
+    this.juice.triggerKillExecution(crystal.x, crystal.y, dirX, dirY, true);
+    this.juice.spawnShockwave(crystal.x, crystal.y, 118, '#22d3ee');
+    this.juice.spawnShockwave(crystal.x, crystal.y, 64, '#fde047');
+    this.juice.spawnFloatingText(
+      crystal.x,
+      crystal.y - 34,
+      '💎 水晶击碎!',
+      '#67e8f9',
+      1.35
+    );
+    this.tryFinishBossIntermission(crystal.crystalOwnerId);
   }
 
   /** 棱镜 Boss 空间瞬移：留下紫金残影并闪现至战场另一侧 */
@@ -2803,6 +3265,8 @@ export class RoguelikeGame {
     boss.bossSkillCooldown = boss.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX;
     boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
     boss.bossCastAnimTimer = 0.85;
+    boss.bossActionAnim = 'armor_buff';
+    this.bossGolemArmorBuffSprite.reset();
 
     const duration = Math.min(6.0, 4.6 + (this.wave - 1) * 0.25);
     this.blindTimer = Math.max(this.blindTimer, duration);
@@ -2880,6 +3344,7 @@ export class RoguelikeGame {
         enraged: false,
         isElite: false,
         isBossMinion: true,
+        spawnGraceTimer: BOSS_SPAWN_GRACE_SEC,
         shieldActive: false,
         flashTimer: 0.08,
         hitAnimTimer: 0,
@@ -2910,6 +3375,8 @@ export class RoguelikeGame {
     boss.bossBeamChargeMax = chargeDuration;
     boss.bossBeamCharge = chargeDuration;
     boss.bossCastAnimTimer = chargeDuration;
+    boss.bossActionAnim = 'laser_cast';
+    this.bossGolemLaserCastSprite.reset();
     boss.bossBeamTargetAngle = Math.atan2(
       this.height / 2 - (boss.y + 38),
       this.width / 2 - boss.x
@@ -2983,7 +3450,7 @@ export class RoguelikeGame {
   private castBossMissileSkill(boss: Enemy): void {
     boss.bossSkillCooldown = boss.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX;
     boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
-    this.startBossCastAnimation(boss);
+    this.startBossCastAnimation(boss, 'ranged');
 
     const config = getWaveConfig(this.wave);
     const avgWpm = this.engine.getAverageWpm();
@@ -3034,6 +3501,7 @@ export class RoguelikeGame {
         enraged: false,
         isElite: false,
         isBossProjectile: true,
+        spawnGraceTimer: BOSS_SPAWN_GRACE_SEC,
         shieldActive: false,
         flashTimer: 0.1,
         hitAnimTimer: 0,
@@ -3067,7 +3535,7 @@ export class RoguelikeGame {
   private castBossSplitSkill(boss: Enemy): void {
     boss.bossSkillCooldown = boss.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX;
     boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
-    this.startBossCastAnimation(boss);
+    this.startBossCastAnimation(boss, 'slam');
 
     const aliveMinions = this.enemies.reduce(
       (count, e) => count + (e.alive && e.isBossMinion ? 1 : 0),
@@ -3128,6 +3596,7 @@ export class RoguelikeGame {
         enraged: false,
         isElite: false,
         isBossMinion: true,
+        spawnGraceTimer: BOSS_SPAWN_GRACE_SEC,
         shieldActive: false,
         flashTimer: 0.08,
         hitAnimTimer: 0,
@@ -3190,6 +3659,7 @@ export class RoguelikeGame {
     // 优先只匹配已进入屏幕可视区域内的敌人，避免锁到屏幕外不可见目标
     for (const e of this.enemies) {
       if (!e.alive || !this.isEnemyVisible(e)) continue;
+      if (e.bossInvulnerable) continue;
       if (e.word[e.typedIndex] === letter) {
         const d = Math.hypot(e.x - cx, e.y - cy);
         if (d < bestDist) {
@@ -3285,6 +3755,14 @@ export class RoguelikeGame {
     this.bossWizardRunSprite.update(dt);
     this.bossWizardAttackSprite.update(dt);
     this.bossWizardHitSprite.update(dt);
+    this.bossGolemIdleSprite.update(dt);
+    this.bossGolemGlowingSprite.update(dt);
+    this.bossGolemRangedSprite.update(dt);
+    this.bossGolemBlockSprite.update(dt);
+    this.bossGolemSlamSprite.update(dt);
+    this.bossGolemLaserCastSprite.update(dt);
+    this.bossGolemArmorBuffSprite.update(dt);
+    this.bossGolemDeathSprite.update(dt);
 
     // 更新尸体倒地动画与 2 秒半透明停留消散
     for (let i = this.corpses.length - 1; i >= 0; i--) {
@@ -3547,6 +4025,9 @@ export class RoguelikeGame {
       if ((e.freezeImmuneTimer ?? 0) > 0) {
         e.freezeImmuneTimer = Math.max(0, (e.freezeImmuneTimer ?? 0) - dt);
       }
+      if ((e.spawnGraceTimer ?? 0) > 0) {
+        e.spawnGraceTimer = Math.max(0, (e.spawnGraceTimer ?? 0) - dt);
+      }
       if (e.freezeTimer > 0) {
         e.freezeTimer = Math.max(0, e.freezeTimer - dt);
         // 解冻瞬间进入 1.8s 冰冻免疫期，保证怪能顶着冰系武器冲过来！
@@ -3564,53 +4045,68 @@ export class RoguelikeGame {
         if ((e.bossBeamFireTimer ?? 0) > 0) {
           e.bossBeamFireTimer = Math.max(0, (e.bossBeamFireTimer ?? 0) - dt);
         }
-        // 棱镜 Boss 虚空光束蓄力推进：蓄满未被打断则发射贯穿光束命中主角
-        if ((e.bossBeamCharge ?? 0) > 0) {
-          const chargeScale = e.freezeTimer > 0 ? 0.5 : 1;
-          e.bossBeamCharge = Math.max(0, (e.bossBeamCharge ?? 0) - dt * chargeScale);
-          e.bossBeamTargetAngle = Math.atan2(
-            cy - (e.y + 38),
-            cx - e.x
-          );
-          if (e.bossBeamCharge <= 0) {
-            // 清除对应的打断核心
-            for (const node of this.enemies) {
-              if (node.alive && node.isBossBeamCore && node.bossBeamOwnerId === e.id) {
-                node.alive = false;
-                if (this.lockedEnemyId === node.id) this.lockedEnemyId = null;
-              }
-            }
-            e.bossBeamFireTimer = 0.62;
-            e.bossCastAnimTimer = 0.62;
-            audioManager.playBossBeamFire();
-            this.juice.spawnShockwave(cx, cy, 150, '#c084fc');
-            this.juice.addDirectionalShake(
-              Math.cos(e.bossBeamTargetAngle),
-              Math.sin(e.bossBeamTargetAngle),
-              14
-            );
-            this.juice.spawnFloatingText(
-              cx,
-              cy - 54,
-              '💥 虚空光束命中!',
-              '#e879f9',
-              1.3
-            );
-            this.onPlayerHit(
-              Math.cos(e.bossBeamTargetAngle),
-              Math.sin(e.bossBeamTargetAngle)
-            );
+        // 转阶段无敌期间：不放常规大招，但每 3.2s 从护盾裂隙发射 1 枚骚扰飞弹逼迫切火
+        if (e.bossInvulnerable) {
+          e.bossSkillCooldown = Math.max(0, e.bossSkillCooldown - dt);
+          if (e.bossSkillCooldown <= 0) {
+            e.bossSkillCooldown = Math.max(2.3, 3.2 - (this.wave - 1) * 0.15);
+            this.spawnIntermissionHarassMissile(e);
           }
         } else {
-          const skillTick = tickBossSkillCooldown(
-            e.bossSkillCooldown,
-            e.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX,
-            dt * (e.enraged ? 1.35 : 1),
-            e.freezeTimer > 0
-          );
-          e.bossSkillCooldown = skillTick.cooldown;
-          if (skillTick.cast) {
-            this.castBossSkill(e);
+          // Boss 虚空光束蓄力推进：蓄满未被打断则发射贯穿光束命中主角
+          if ((e.bossBeamCharge ?? 0) > 0) {
+            const chargeScale = e.freezeTimer > 0 ? 0.5 : 1;
+            e.bossBeamCharge = Math.max(
+              0,
+              (e.bossBeamCharge ?? 0) - dt * chargeScale
+            );
+            e.bossBeamTargetAngle = Math.atan2(cy - (e.y + 38), cx - e.x);
+            if (e.bossBeamCharge <= 0) {
+              // 清除对应的打断核心
+              for (const node of this.enemies) {
+                if (
+                  node.alive &&
+                  node.isBossBeamCore &&
+                  node.bossBeamOwnerId === e.id
+                ) {
+                  node.alive = false;
+                  if (this.lockedEnemyId === node.id) {
+                    this.lockedEnemyId = null;
+                  }
+                }
+              }
+              e.bossBeamFireTimer = 0.62;
+              e.bossCastAnimTimer = 0.62;
+              audioManager.playBossBeamFire();
+              this.juice.spawnShockwave(cx, cy, 150, '#c084fc');
+              this.juice.addDirectionalShake(
+                Math.cos(e.bossBeamTargetAngle),
+                Math.sin(e.bossBeamTargetAngle),
+                14
+              );
+              this.juice.spawnFloatingText(
+                cx,
+                cy - 54,
+                '💥 虚空光束命中!',
+                '#e879f9',
+                1.3
+              );
+              this.onPlayerHit(
+                Math.cos(e.bossBeamTargetAngle),
+                Math.sin(e.bossBeamTargetAngle)
+              );
+            }
+          } else {
+            const skillTick = tickBossSkillCooldown(
+              e.bossSkillCooldown,
+              e.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX,
+              dt * (e.enraged ? 1.35 : 1),
+              e.freezeTimer > 0
+            );
+            e.bossSkillCooldown = skillTick.cooldown;
+            if (skillTick.cast) {
+              this.castBossSkill(e);
+            }
           }
         }
       }
@@ -3663,6 +4159,50 @@ export class RoguelikeGame {
         }
       }
 
+      const spawnGraceScale =
+        (e.spawnGraceTimer ?? 0) > 0 ? BOSS_SPAWN_GRACE_SPEED_SCALE : 1;
+
+      // 星渊水晶：原地旋转悬浮，倒计时归零则自爆扣 1 HP 并检查破盾
+      if (e.isBossCrystal) {
+        e.crystalTimer = Math.max(0, (e.crystalTimer ?? 0) - dt);
+        if (e.crystalTimer <= 0) {
+          const ownerId = e.crystalOwnerId;
+          const shotX = e.x - cx;
+          const shotY = e.y - cy;
+          const shotDist = Math.hypot(shotX, shotY) || 1;
+          e.alive = false;
+          if (this.lockedEnemyId === e.id) this.lockedEnemyId = null;
+          // 水晶超时自爆：扣玩家 1 HP 且给 Boss 恢复 1 段血量！
+          const owner =
+            ownerId !== undefined
+              ? this.enemies.find((b) => b.alive && b.id === ownerId && b.isBoss)
+              : undefined;
+          let healedBoss = false;
+          if (
+            owner &&
+            owner.bossPhasesTotal &&
+            owner.bossPhasesRemaining !== undefined &&
+            owner.bossPhasesRemaining < owner.bossPhasesTotal
+          ) {
+            owner.bossPhasesRemaining += 1;
+            healedBoss = true;
+          }
+          audioManager.playCorpseExplode();
+          this.juice.spawnShockwave(e.x, e.y, 110, '#a855f7');
+          this.juice.spawnFloatingText(
+            e.x,
+            e.y - 30,
+            healedBoss ? '💥 水晶自爆! -1 HP · BOSS +1段!' : '💥 水晶自爆! -1 HP',
+            '#fb7185',
+            1.3
+          );
+          this.onPlayerHit(shotX / shotDist, shotY / shotDist);
+          this.enemies.splice(i, 1);
+          this.tryFinishBossIntermission(ownerId);
+        }
+        continue;
+      }
+
       // 虚空光束打断核心：紧随 Boss 下方核心位置，随 Boss 一同移动
       if (e.isBossBeamCore) {
         const owner = this.enemies.find(
@@ -3681,7 +4221,8 @@ export class RoguelikeGame {
 
       // 暗影飞弹：稳定追踪主角，漏接撞上则凌空爆裂并扣 1 HP
       if (e.isBossProjectile) {
-        const missileSpeed = e.speed * Math.max(0.45, localScale);
+        const missileSpeed =
+          e.speed * Math.max(0.45, localScale) * spawnGraceScale;
         e.vx = nx * missileSpeed;
         e.vy = ny * missileSpeed;
         e.x += e.vx * dt;
@@ -3716,26 +4257,61 @@ export class RoguelikeGame {
       }
 
       if (e.isBoss) {
-        // Boss 主体不能攻击玩家，只在安全外围盘旋交替施放分裂/暗影飞弹
-        const standoff = Math.min(205, Math.min(this.width, this.height) * 0.34);
-        let moveX = 0;
-        let moveY = 0;
-        if (dist > standoff + 18) {
-          moveX = nx * e.speed * localScale;
-          moveY = ny * e.speed * localScale;
-        } else if (dist < standoff - 18) {
-          moveX = -nx * e.speed * 0.85 * localScale;
-          moveY = -ny * e.speed * 0.85 * localScale;
+        if (e.kind === 'boss_golem') {
+          // 石魔本体沿最外圈顺时针巡航，绝不贴脸；转阶段无敌时定格在上方外缘
+          if (e.bossInvulnerable) {
+            e.vx = 0;
+            e.vy = 0;
+          } else {
+            const patrol = this.getBossPatrolBounds();
+            const perimeterLength =
+              2 *
+                (patrol.maxX -
+                  patrol.minX +
+                  (patrol.maxY - patrol.minY)) || 1;
+            const speedScale =
+              ((e.speed * 4) / perimeterLength) *
+              Math.max(0.2, localScale);
+            e.bossPerimeterT =
+              ((e.bossPerimeterT ?? 0) + dt * speedScale) % 4;
+            const point = getPerimeterPoint(
+              e.bossPerimeterT,
+              patrol.minX,
+              patrol.maxX,
+              patrol.minY,
+              patrol.maxY
+            );
+            const safeDt = Math.max(dt, 1e-4);
+            e.vx = (point.x - e.x) / safeDt;
+            e.vy = (point.y - e.y) / safeDt;
+          }
         } else {
-          // 沿切线缓慢盘旋压迫，始终与主角保持距离
-          moveX = -ny * e.speed * 0.72 * localScale;
-          moveY = nx * e.speed * 0.72 * localScale;
+          // 旧棱镜 Boss：中心外围盘旋，本体不攻击玩家
+          const standoff = Math.min(
+            205,
+            Math.min(this.width, this.height) * 0.34
+          );
+          let moveX = 0;
+          let moveY = 0;
+          if (dist > standoff + 18) {
+            moveX = nx * e.speed * localScale;
+            moveY = ny * e.speed * localScale;
+          } else if (dist < standoff - 18) {
+            moveX = -nx * e.speed * 0.85 * localScale;
+            moveY = -ny * e.speed * 0.85 * localScale;
+          } else {
+            // 沿切线缓慢盘旋压迫，始终与主角保持距离
+            moveX = -ny * e.speed * 0.72 * localScale;
+            moveY = nx * e.speed * 0.72 * localScale;
+          }
+          e.vx = moveX + e.knockX;
+          e.vy = moveY + e.knockY;
         }
-        e.vx = moveX + e.knockX;
-        e.vy = moveY + e.knockY;
       } else {
-        e.vx = nx * e.speed * localScale + swayX + e.knockX;
-        e.vy = ny * e.speed * localScale + swayY + e.knockY;
+        e.vx =
+          nx * e.speed * localScale * spawnGraceScale + swayX + e.knockX;
+        e.vy =
+          ny * e.speed * localScale * spawnGraceScale + swayY + e.knockY;
       }
       e.x += e.vx * dt;
       e.y += e.vy * dt;
@@ -4027,6 +4603,7 @@ export class RoguelikeGame {
     this.drawPlayer(ctx);
     this.drawHolyOrbit(ctx);
     this.drawEnemies(ctx);
+    this.drawBossCrystals(ctx);
     this.drawBossPrismBeams(ctx);
     this.drawBossMissiles(ctx);
     this.juice.render(ctx);
@@ -4183,7 +4760,7 @@ export class RoguelikeGame {
     ctx.fill();
     ctx.restore();
 
-    const label = `⚠ WARNING · WAVE ${this.wave} 棱镜星渊领主 降临`;
+    const label = `⚠ WARNING · WAVE ${this.wave} 远古机甲石魔 降临`;
     const fontSize = Math.max(13, Math.min(21, w / 32));
     ctx.save();
     ctx.font = `900 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -4881,6 +5458,90 @@ export class RoguelikeGame {
     ctx.restore();
   }
 
+  /** 转阶段无敌护盾：青金双层半透明六边形能量罩 + 无敌标识，纯 Canvas 零滤镜 */
+  private drawBossGolemShield(
+    ctx: CanvasRenderingContext2D,
+    b: EnemyVisualBounds
+  ): void {
+    const cx = b.cx;
+    const cy = b.cy;
+    const pulse = 1 + Math.sin(this.elapsedSec * 4.4) * 0.035;
+    const radius = Math.max(78, b.halfW * 1.32) * pulse;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const glow = ctx.createRadialGradient(
+      cx,
+      cy,
+      radius * 0.48,
+      cx,
+      cy,
+      radius * 1.06
+    );
+    glow.addColorStop(0, 'rgba(34, 211, 238, 0.04)');
+    glow.addColorStop(0.72, 'rgba(34, 211, 238, 0.12)');
+    glow.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * 1.06, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (let layer = 0; layer < 2; layer++) {
+      const layerRadius = radius * (layer === 0 ? 1 : 0.84);
+      const rotation =
+        this.elapsedSec * (layer === 0 ? 0.72 : -1.05) + layer * 0.4;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const angle = rotation + (i * Math.PI) / 3;
+        const px = cx + Math.cos(angle) * layerRadius;
+        const py = cy + Math.sin(angle) * layerRadius * 0.94;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      if (layer === 0) {
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.07)';
+        ctx.fill();
+      }
+      ctx.strokeStyle =
+        layer === 0
+          ? 'rgba(34, 211, 238, 0.78)'
+          : 'rgba(253, 224, 71, 0.72)';
+      ctx.lineWidth = layer === 0 ? 2.4 : 1.5;
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < 6; i++) {
+      const angle = -this.elapsedSec * 1.4 + (i * Math.PI) / 3;
+      const runeX = cx + Math.cos(angle) * radius * 1.02;
+      const runeY = cy + Math.sin(angle) * radius * 0.96;
+      ctx.fillStyle = i % 2 === 0 ? '#67e8f9' : '#fde047';
+      ctx.globalAlpha = 0.66 + Math.sin(this.elapsedSec * 5 + i) * 0.24;
+      ctx.fillRect(Math.round(runeX) - 1, Math.round(runeY) - 1, 2, 2);
+    }
+    ctx.restore();
+
+    ctx.save();
+    const label = '🛡️ 无敌护盾';
+    ctx.font =
+      '800 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const textW = ctx.measureText(label).width;
+    const boxY = cy - b.halfH - 34;
+    const boxX = cx - textW / 2 - 7;
+    ctx.fillStyle = 'rgba(8, 15, 26, 0.84)';
+    this.roundRect(ctx, boxX, boxY, textW + 14, 18, 5);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.82)';
+    ctx.lineWidth = 1.2;
+    this.roundRect(ctx, boxX, boxY, textW + 14, 18, 5);
+    ctx.stroke();
+    ctx.fillStyle = '#a5f3fc';
+    ctx.fillText(label, cx, boxY + 9.5);
+    ctx.restore();
+  }
+
   private drawArmorShieldIcon(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -5061,7 +5722,75 @@ export class RoguelikeGame {
 
       const isTakingHit = e.hitAnimTimer > 0;
       const drawSize = this.getEnemyDrawSize(e.kind, e.isElite, !!e.isBoss);
-      if (e.kind === 'boss_prism') {
+      if (e.kind === 'boss_golem') {
+        const isCharging = (e.bossBeamCharge ?? 0) > 0;
+        const isFiring = (e.bossBeamFireTimer ?? 0) > 0;
+        let animator = this.bossGolemIdleSprite;
+        if (e.bossInvulnerable) {
+          animator = this.bossGolemBlockSprite;
+        } else if (isCharging || isFiring) {
+          animator = this.bossGolemLaserCastSprite;
+        } else if ((e.bossCastAnimTimer ?? 0) > 0) {
+          switch (e.bossActionAnim) {
+            case 'ranged':
+              animator = this.bossGolemRangedSprite;
+              break;
+            case 'slam':
+              animator = this.bossGolemSlamSprite;
+              break;
+            case 'laser_cast':
+              animator = this.bossGolemLaserCastSprite;
+              break;
+            case 'armor_buff':
+              animator = this.bossGolemArmorBuffSprite;
+              break;
+            default:
+              animator = this.bossGolemIdleSprite;
+          }
+        } else if (e.enraged) {
+          animator = this.bossGolemGlowingSprite;
+        }
+
+        const hover = Math.sin(e.animPhase * 0.66) * 4;
+        const breath = 1 + Math.sin(e.animPhase * 0.92) * 0.025;
+        ctx.save();
+        ctx.translate(0, hover);
+        if (e.enraged && !e.bossInvulnerable) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const runeAura = ctx.createRadialGradient(0, 0, 18, 0, 0, 142);
+          runeAura.addColorStop(0, 'rgba(34, 211, 238, 0.2)');
+          runeAura.addColorStop(0.55, 'rgba(244, 63, 94, 0.12)');
+          runeAura.addColorStop(1, 'rgba(244, 63, 94, 0)');
+          ctx.fillStyle = runeAura;
+          ctx.beginPath();
+          ctx.arc(0, 0, 142, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.scale(breath, breath);
+        animator.draw(
+          ctx,
+          0,
+          0,
+          drawSize,
+          drawSize,
+          flipX,
+          (c) => {
+            c.fillStyle = isFlashing ? '#ffffff' : '#334155';
+            c.fillRect(-46, -46, 92, 92);
+            c.fillStyle = '#22d3ee';
+            c.fillRect(-24, -18, 14, 8);
+            c.fillRect(10, -18, 14, 8);
+          },
+          isFlashing
+        );
+        ctx.restore();
+
+        if (e.bossInvulnerable) {
+          this.drawBossGolemShield(ctx, visual);
+        }
+      } else if (e.kind === 'boss_prism') {
         const isCharging = (e.bossBeamCharge ?? 0) > 0;
         const isFiring = (e.bossBeamFireTimer ?? 0) > 0;
         const isCasting = (e.bossCastAnimTimer ?? 0) > 0;
@@ -5434,9 +6163,98 @@ export class RoguelikeGame {
     }
   }
 
+  /** 星渊水晶渲染：旋转青紫菱形 + 清晰圆形倒计时环，纯 Canvas 零滤镜/零阴影 */
+  private drawBossCrystals(ctx: CanvasRenderingContext2D): void {
+    for (const e of this.enemies) {
+      if (!e.alive || !e.isBossCrystal) continue;
+      const ratio = Math.max(
+        0,
+        Math.min(
+          1,
+          (e.crystalTimer ?? 0) / Math.max(0.01, e.crystalMaxTimer ?? 12)
+        )
+      );
+      const pulse = 1 + Math.sin(this.elapsedSec * 4.6 + e.animPhase) * 0.07;
+      const ringR = 31;
+
+      ctx.save();
+      ctx.translate(Math.round(e.x), Math.round(e.y));
+      ctx.globalCompositeOperation = 'lighter';
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 58);
+      glow.addColorStop(0, 'rgba(165, 243, 252, 0.4)');
+      glow.addColorStop(0.45, 'rgba(34, 211, 238, 0.2)');
+      glow.addColorStop(0.78, 'rgba(168, 85, 247, 0.11)');
+      glow.addColorStop(1, 'rgba(168, 85, 247, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 58, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(this.elapsedSec * 1.55 + e.animPhase * 0.4);
+      const size = 20 * pulse;
+      const fill = ctx.createLinearGradient(-size, -size, size, size);
+      fill.addColorStop(0, '#a5f3fc');
+      fill.addColorStop(0.38, '#22d3ee');
+      fill.addColorStop(0.72, '#a855f7');
+      fill.addColorStop(1, '#6d28d9');
+      ctx.beginPath();
+      ctx.moveTo(0, -size * 1.24);
+      ctx.lineTo(size * 0.74, 0);
+      ctx.lineTo(0, size * 1.24);
+      ctx.lineTo(-size * 0.74, 0);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(240, 253, 255, 0.9)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.5;
+      ctx.strokeStyle = '#f0fdff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, -size * 1.06);
+      ctx.lineTo(0, size * 1.06);
+      ctx.moveTo(-size * 0.62, 0);
+      ctx.lineTo(size * 0.62, 0);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(Math.round(e.x), Math.round(e.y));
+      ctx.strokeStyle = 'rgba(6, 16, 30, 0.88)';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = ratio <= 0.3 ? '#fb7185' : '#67e8f9';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, ringR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(216, 180, 254, 0.34)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, ringR + 4, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.font =
+        '800 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = ratio <= 0.3 ? '#fecdd3' : '#cffafe';
+      ctx.fillText(`${Math.ceil(e.crystalTimer ?? 0)}s`, 0, ringR + 12);
+      ctx.restore();
+    }
+  }
+
   private drawBossMissiles(ctx: CanvasRenderingContext2D): void {
     const missiles = this.enemies.filter(
-      (e) => e.alive && e.isBossProjectile && !e.isBossBeamCore
+      (e) =>
+        e.alive &&
+        e.isBossProjectile &&
+        !e.isBossBeamCore &&
+        !e.isBossCrystal
     );
     if (missiles.length === 0) return;
 
@@ -5550,6 +6368,7 @@ export class RoguelikeGame {
     const tags: TagBox[] = [];
     for (const e of this.enemies) {
       if (!e.alive || !this.isEnemyVisible(e)) continue;
+      if (e.isBoss && e.bossInvulnerable) continue;
       const isLocked = e.id === this.lockedEnemyId;
       const shielded = e.isElite && e.shieldActive;
       const boxW = Math.ceil(
@@ -5560,6 +6379,8 @@ export class RoguelikeGame {
         ? e.kind === 'boss_prism'
           ? ENEMY_TAG_OFFSET_Y + 58
           : ENEMY_TAG_OFFSET_Y + 34
+        : e.isBossCrystal
+        ? ENEMY_TAG_OFFSET_Y + 16
         : ENEMY_TAG_OFFSET_Y;
       const origY = Math.round(
         e.y - e.radius - tagLift
@@ -5575,6 +6396,8 @@ export class RoguelikeGame {
         shielded,
         borderColor: isLocked
           ? '#38bdf8'
+          : e.isBossCrystal
+          ? '#22d3ee'
           : e.isBoss
           ? '#fde047'
           : e.isBossProjectile
@@ -5921,7 +6744,7 @@ export class RoguelikeGame {
     ctx.restore();
 
     // 2. 顶部居中魂系 Boss 总血条 + 下招技能预告充能条
-    const phasesTotal = Math.max(1, boss.bossPhasesTotal ?? 4);
+    const phasesTotal = Math.max(1, boss.bossPhasesTotal ?? 5);
     const phasesRem = Math.max(1, boss.bossPhasesRemaining ?? 1);
     const curPhaseRatio = Math.max(
       0,
@@ -5931,17 +6754,31 @@ export class RoguelikeGame {
       0,
       Math.min(1, (phasesRem - 1 + curPhaseRatio) / phasesTotal)
     );
+    const crystalCount = this.enemies.reduce(
+      (count, e) =>
+        count +
+        (e.alive && e.isBossCrystal && e.crystalOwnerId === boss.id ? 1 : 0),
+      0
+    );
+    const titleText = boss.bossInvulnerable
+      ? `🛡️ 转阶段 · 剩余 ${crystalCount} 颗星渊水晶!`
+      : enraged
+      ? `🔥 远古机甲石魔 · 狂暴 (WAVE ${this.wave})`
+      : `✦ 远古机甲石魔 · WAVE ${this.wave}`;
 
     const skillNameMap: Record<string, string> = {
-      beam: '虚空光束',
+      beam: '虚空激光',
       blind: '星渊致盲',
       split: '分裂召唤',
       missiles: '暗影飞弹',
     };
-    const nextSkillLabel =
-      (boss.bossBeamCharge ?? 0) > 0
-        ? '⚡ 虚空光束蓄力中'
-        : `下招 · ${skillNameMap[boss.bossNextSkill ?? 'beam'] ?? '技能'}`;
+    const nextSkillLabel = boss.bossInvulnerable
+      ? '击碎星渊水晶破盾!'
+      : enraged
+      ? '⚠ 狂暴复合连招'
+      : (boss.bossBeamCharge ?? 0) > 0
+      ? '⚡ 虚空激光蓄力中'
+      : `下招 · ${skillNameMap[boss.bossNextSkill ?? 'beam'] ?? '技能'}`;
 
     const barW = Math.min(420, Math.max(240, Math.round(w * 0.52)));
     const barX = Math.round((w - barW) / 2);
@@ -5952,18 +6789,20 @@ export class RoguelikeGame {
     ctx.font = '800 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
     ctx.textBaseline = 'bottom';
     ctx.textAlign = 'left';
-    ctx.fillStyle = enraged ? '#fda4af' : '#fde047';
-    ctx.fillText(
-      enraged
-        ? `🔥 棱镜星渊领主 · 狂暴 (WAVE ${this.wave})`
-        : `✦ 棱镜星渊领主 · WAVE ${this.wave}`,
-      barX,
-      barY - 4
-    );
+    ctx.fillStyle = boss.bossInvulnerable
+      ? '#a5f3fc'
+      : enraged
+      ? '#fda4af'
+      : '#fde047';
+    ctx.fillText(titleText, barX, barY - 4);
 
     ctx.textAlign = 'right';
     ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-    ctx.fillStyle = (boss.bossBeamCharge ?? 0) > 0 ? '#fde047' : '#d8b4fe';
+    ctx.fillStyle = boss.bossInvulnerable
+      ? '#67e8f9'
+      : (boss.bossBeamCharge ?? 0) > 0
+      ? '#fde047'
+      : '#d8b4fe';
     ctx.fillText(nextSkillLabel, barX + barW, barY - 4);
 
     // 血条底槽
@@ -5974,7 +6813,11 @@ export class RoguelikeGame {
     // 血条填充
     const fillW = Math.round(barW * totalHpRatio);
     if (fillW > 0) {
-      ctx.fillStyle = enraged ? '#f43f5e' : '#e11d48';
+      ctx.fillStyle = boss.bossInvulnerable
+        ? '#22d3ee'
+        : enraged
+        ? '#f43f5e'
+        : '#e11d48';
       this.roundRect(ctx, barX, barY, fillW, barH, 3);
       ctx.fill();
       ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';

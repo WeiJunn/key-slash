@@ -17,6 +17,10 @@ export const BOSS_MINION_CAP = 6;
 export const BOSS_SPLIT_COUNT = 3;
 /** 冰冻时 Boss 技能冷却推进倍率 */
 export const BOSS_SKILL_FROZEN_TICK_SCALE = 0.42;
+/** Boss 召唤物 / 飞弹登场速度缓冲时长（秒） */
+export const BOSS_SPAWN_GRACE_SEC = 0.8;
+/** 登场缓冲期间移速倍率 */
+export const BOSS_SPAWN_GRACE_SPEED_SCALE = 0.5;
 
 export interface BossPhraseOptions {
   /** 当前已解锁词库（通常来自 KeybrEngine） */
@@ -76,6 +80,34 @@ export interface BossSkillTickResult {
   cast: boolean;
 }
 
+/**
+ * 将 [0, 4) 的巡航进度映射到矩形最外圈，顺时针依次经过上、右、下、左四条边。
+ * 超出范围时自动规范化（支持负数与 4 的整数倍）。
+ */
+export function getPerimeterPoint(
+  t: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number
+): { x: number; y: number } {
+  const wrapped = ((t % 4) + 4) % 4;
+  const edgeProgress = wrapped % 1;
+  const width = maxX - minX;
+  const height = maxY - minY;
+
+  if (wrapped < 1) {
+    return { x: minX + width * edgeProgress, y: minY };
+  }
+  if (wrapped < 2) {
+    return { x: maxX, y: minY + height * edgeProgress };
+  }
+  if (wrapped < 3) {
+    return { x: maxX - width * edgeProgress, y: maxY };
+  }
+  return { x: minX, y: maxY - height * edgeProgress };
+}
+
 function normalizeWord(word: string): string {
   return word.toLowerCase().replace(/[^a-z]/g, '');
 }
@@ -109,7 +141,7 @@ export function getWaveConfig(wave: number): WaveConfig {
   const safeWave = Math.max(1, Math.floor(wave) || 1);
   return {
     quota: Math.min(34, 10 + (safeWave - 1) * 4),
-    bossPhases: Math.min(6, 4 + Math.floor((safeWave - 1) / 2)),
+    bossPhases: Math.min(7, 5 + Math.floor((safeWave - 1) / 2)),
     bossSkillCooldownMax: Math.max(
       5.5,
       Number((BOSS_SKILL_COOLDOWN_MAX - (safeWave - 1) * 0.7).toFixed(2))
