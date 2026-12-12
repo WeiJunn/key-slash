@@ -1,13 +1,16 @@
 import {
-  KeybrEngineConfig,
-  KeybrProfile,
-  KeyStat,
-  KeystrokeResult,
   LETTER_UNLOCK_ORDER,
-  Letter,
-  WordGenerationOptions,
+  PINYIN_LETTER_UNLOCK_ORDER,
+  type KeybrEngineConfig,
+  type KeybrProfile,
+  type KeyStat,
+  type KeystrokeResult,
+  type Letter,
+  type WordGenerationOptions,
+  type WordListMode,
 } from './types';
 import { CLEAN_WORD_LIST } from './wordlist';
+import { PINYIN_WORD_LIST } from './pinyinWordlist';
 import {
   clearProfile,
   createDefaultProfile,
@@ -32,6 +35,7 @@ export class KeybrEngine {
   private lastKeyTimestamp: number | null = null;
   private unlockedWordPoolCache: string[] = [];
   private cachedUnlockedCount = -1;
+  private cachedWordListMode: WordListMode | null = null;
   private listeners = new Set<EngineListener>();
 
   constructor(config: KeybrEngineConfig = {}) {
@@ -44,8 +48,14 @@ export class KeybrEngine {
 
     const targetWpm = config.targetWpm ?? 35;
     const minSamples = config.minSamples ?? 30;
+    const wordListMode = config.wordListMode ?? 'english';
 
-    this.profile = loadProfile(this.initialUnlockedCount, targetWpm, minSamples);
+    this.profile = loadProfile(
+      this.initialUnlockedCount,
+      targetWpm,
+      minSamples,
+      wordListMode
+    );
     this.recomputeAllProficiencies();
     this.rebuildWordPoolCache();
   }
@@ -74,9 +84,32 @@ export class KeybrEngine {
     return this.profile;
   }
 
-  /** 获取已解锁字母列表 */
+  /** 获取当前模式对应的 26 字母解锁顺序 */
+  public getActiveUnlockOrder(): readonly Letter[] {
+    return this.profile.wordListMode === 'pinyin'
+      ? PINYIN_LETTER_UNLOCK_ORDER
+      : LETTER_UNLOCK_ORDER;
+  }
+
+  /** 获取当前模式对应的已解锁字母数量 */
+  public getActiveUnlockedCount(): number {
+    return this.profile.wordListMode === 'pinyin'
+      ? this.profile.pinyinUnlockedCount
+      : this.profile.unlockedCount;
+  }
+
+  private setActiveUnlockedCount(count: number): void {
+    const clamped = Math.max(1, Math.min(LETTER_UNLOCK_ORDER.length, count));
+    if (this.profile.wordListMode === 'pinyin') {
+      this.profile.pinyinUnlockedCount = clamped;
+    } else {
+      this.profile.unlockedCount = clamped;
+    }
+  }
+
+  /** 获取已解锁字母列表（按当前模式解锁顺序） */
   public getUnlockedLetters(): Letter[] {
-    return LETTER_UNLOCK_ORDER.slice(0, this.profile.unlockedCount);
+    return this.getActiveUnlockOrder().slice(0, this.getActiveUnlockedCount());
   }
 
   /** 获取已解锁字母集合 */
@@ -84,10 +117,10 @@ export class KeybrEngine {
     return new Set(this.getUnlockedLetters());
   }
 
-  /** 判断某个字母是否已解锁 */
+  /** 判断某个字母在当前模式下是否已解锁 */
   public isUnlocked(letter: Letter): boolean {
-    const idx = LETTER_UNLOCK_ORDER.indexOf(letter);
-    return idx >= 0 && idx < this.profile.unlockedCount;
+    const idx = this.getActiveUnlockOrder().indexOf(letter);
+    return idx >= 0 && idx < this.getActiveUnlockedCount();
   }
 
   /** 获取单个字母统计 */
@@ -95,9 +128,9 @@ export class KeybrEngine {
     return this.profile.stats[letter];
   }
 
-  /** 获取所有 26 个字母的统计（按高频解锁顺序） */
+  /** 获取所有 26 个字母的统计（按当前模式高频解锁顺序） */
   public getAllStatsInUnlockOrder(): KeyStat[] {
-    return LETTER_UNLOCK_ORDER.map((l) => this.profile.stats[l]);
+    return this.getActiveUnlockOrder().map((l) => this.profile.stats[l]);
   }
 
   /**
@@ -283,10 +316,12 @@ export class KeybrEngine {
   }
 
   /**
-   * 解锁判定：当所有已解锁字母熟练度均 >= 0.95 时，自动解锁下一个字母
+   * 解锁判定：当当前模式所有已解锁字母熟练度均 >= 0.95 时，自动解锁该模式序列中的下一个字母
    */
   private checkAndUnlockNext(): Letter | null {
-    if (this.profile.unlockedCount >= LETTER_UNLOCK_ORDER.length) {
+    const order = this.getActiveUnlockOrder();
+    const count = this.getActiveUnlockedCount();
+    if (count >= order.length) {
       return null;
     }
 
@@ -296,13 +331,29 @@ export class KeybrEngine {
     );
 
     if (allMastered) {
-      const nextLetter = LETTER_UNLOCK_ORDER[this.profile.unlockedCount];
-      this.profile.unlockedCount += 1;
+      const nextLetter = order[count];
+      this.setActiveUnlockedCount(count + 1);
       this.rebuildWordPoolCache();
       return nextLetter;
     }
 
     return null;
+  }
+
+  /** 获取当前词库模式（english / pinyin） */
+  public getWordListMode(): WordListMode {
+    return this.profile.wordListMode;
+  }
+
+  /** 切换词库模式（英文单词 / 汉语拼音声韵母），共享全部 26 键熟练度与解锁进度 */
+  public setWordListMode(mode: WordListMode): void {
+    if (this.profile.wordListMode === mode) {
+      return;
+    }
+    this.profile.wordListMode = mode;
+    this.rebuildWordPoolCache();
+    saveProfile(this.profile);
+    this.emit();
   }
 
   /** 更新目标 WPM 设置 */
@@ -315,13 +366,15 @@ export class KeybrEngine {
     this.emit();
   }
 
-  /** 手动解锁下一个字母（便于进阶玩家跳过或演示测试） */
+  /** 手动解锁当前模式序列中的下一个字母（便于进阶玩家跳过或演示测试） */
   public manualUnlockNext(): Letter | null {
-    if (this.profile.unlockedCount >= LETTER_UNLOCK_ORDER.length) {
+    const order = this.getActiveUnlockOrder();
+    const count = this.getActiveUnlockedCount();
+    if (count >= order.length) {
       return null;
     }
-    const nextLetter = LETTER_UNLOCK_ORDER[this.profile.unlockedCount];
-    this.profile.unlockedCount += 1;
+    const nextLetter = order[count];
+    this.setActiveUnlockedCount(count + 1);
     this.rebuildWordPoolCache();
     saveProfile(this.profile);
     this.emit();
@@ -334,7 +387,9 @@ export class KeybrEngine {
     this.profile = createDefaultProfile(
       this.initialUnlockedCount,
       this.profile.targetWpm,
-      this.profile.minSamples
+      this.profile.minSamples,
+      this.profile.wordListMode,
+      this.initialUnlockedCount
     );
     this.lastKeyTimestamp = null;
     this.rebuildWordPoolCache();
@@ -342,13 +397,19 @@ export class KeybrEngine {
     this.emit();
   }
 
-  /** 构建仅包含已解锁字母的词库缓存 */
+  /** 构建仅包含当前模式已解锁字母的词库缓存 */
   private rebuildWordPoolCache(): void {
-    if (this.cachedUnlockedCount === this.profile.unlockedCount) {
+    const activeCount = this.getActiveUnlockedCount();
+    if (
+      this.cachedUnlockedCount === activeCount &&
+      this.cachedWordListMode === this.profile.wordListMode
+    ) {
       return;
     }
     const unlockedSet = this.getUnlockedSet();
-    this.unlockedWordPoolCache = CLEAN_WORD_LIST.filter((word) => {
+    const sourceList =
+      this.profile.wordListMode === 'pinyin' ? PINYIN_WORD_LIST : CLEAN_WORD_LIST;
+    this.unlockedWordPoolCache = sourceList.filter((word) => {
       for (let i = 0; i < word.length; i++) {
         if (!unlockedSet.has(word[i])) {
           return false;
@@ -356,7 +417,8 @@ export class KeybrEngine {
       }
       return true;
     });
-    this.cachedUnlockedCount = this.profile.unlockedCount;
+    this.cachedUnlockedCount = activeCount;
+    this.cachedWordListMode = this.profile.wordListMode;
   }
 
   /** 获取当前已解锁词库大小 */
@@ -378,7 +440,7 @@ export class KeybrEngine {
     this.rebuildWordPoolCache();
     const targetKey = options.focusKey ?? this.getWeakestKey();
     const excludeInitials = options.excludeInitials;
-    const minLen = options.minLength ?? 3;
+    const minLen = options.minLength ?? (this.profile.wordListMode === 'pinyin' ? 2 : 3);
     const maxLen = options.maxLength ?? 8;
 
     let pool = this.unlockedWordPoolCache.filter(
@@ -427,7 +489,7 @@ export class KeybrEngine {
     this.rebuildWordPoolCache();
     const targetKey = options.focusKey ?? this.getWeakestKey();
     const excludeInitials = options.excludeInitials;
-    const minLen = options.minLength ?? 3;
+    const minLen = options.minLength ?? (this.profile.wordListMode === 'pinyin' ? 2 : 3);
     const maxLen = options.maxLength ?? 8;
 
     let pool = this.unlockedWordPoolCache.filter(

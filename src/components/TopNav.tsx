@@ -1,4 +1,5 @@
 import React from 'react';
+import { WordListMode } from '../engine/types';
 
 export type AppMode = 'trainer' | 'roguelike';
 
@@ -6,6 +7,7 @@ interface TopNavProps {
   mode: AppMode;
   muted: boolean;
   unlockedCount: number;
+  wordListMode: WordListMode;
   onSwitchMode: (mode: AppMode) => void;
   onToggleMute: () => void;
 }
@@ -14,6 +16,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   mode,
   muted,
   unlockedCount,
+  wordListMode,
   onSwitchMode,
   onToggleMute,
 }) => {
@@ -46,7 +49,7 @@ export const TopNav: React.FC<TopNavProps> = ({
 
       <div className="nav-right">
         <span className="nav-progress-badge">
-          已解锁 {unlockedCount}/26 键
+          {wordListMode === 'pinyin' ? '拼音' : '已解锁'} {unlockedCount}/26 键
         </span>
         <button
           type="button"

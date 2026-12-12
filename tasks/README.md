@@ -16,6 +16,7 @@
 - [009 · 植物大战僵尸式无尽波次、巨型新 Boss 素材、登场演出与暗影飞弹技能](./009-wave-boss-overhaul.md) — 已完成 / 已验证
 - [010 · 魔兽双阶段巨型机甲石魔 Boss、最外圈四角巡航与出怪缓冲](./010-wow-golem-boss-and-perimeter-orbit.md) — 已完成 / 已验证
 - [011 · 四大 Boss 无尽轮换阵容（石魔 / 亡灵处刑者 / 死亡使者 / 暗夜魔剑士）](./011-four-boss-endless-roster.md) — 已完成 / 已验证
+- [012 · 盲打训练融入汉语拼音声韵模式（共享 26 键熟练度）](./012-pinyin-trainer-mode.md) — 已完成 / 已验证
 
 ## 约定
 

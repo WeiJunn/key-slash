@@ -13,6 +13,23 @@ export const LETTER_UNLOCK_ORDER = [
 
 export type Letter = (typeof LETTER_UNLOCK_ORDER)[number];
 
+/**
+ * 按现代汉语拼音声韵母高频顺序排列的 26 个字母解锁序列：
+ * - 初期 6 键 (i, a, n, e, u, g) 即涵盖 37 个高频纯正音节；
+ * - 第 7~9 键迅速解锁 h, s, z，覆盖 sh / zh 常用翘舌声母；
+ * - 仅在 lv / nv / lve / nve 出现的 v 置于末尾，不卡学习进度。
+ */
+export const PINYIN_LETTER_UNLOCK_ORDER: readonly Letter[] = [
+  'i', 'a', 'n', 'e', 'u', 'g',
+  'h', 's', 'z', 'o', 'd', 'l',
+  'y', 'c', 'j', 'x', 'b', 'w',
+  'm', 't', 'r', 'k', 'f', 'p',
+  'q', 'v',
+] as const;
+
+/** 盲打词库模式：英文单词 或 汉语拼音声韵母 */
+export type WordListMode = 'english' | 'pinyin';
+
 /** 单键统计数据（EMA 指数移动平均） */
 export interface KeyStat {
   /** 字母 */
@@ -37,8 +54,10 @@ export interface KeyStat {
 export interface KeybrProfile {
   /** 数据版本 */
   version: number;
-  /** 已解锁字母数量（初始为 6） */
+  /** 英文模式已解锁字母数量（初始为 6） */
   unlockedCount: number;
+  /** 拼音声韵模式已解锁字母数量（初始为 6，按汉语拼音字频顺序解锁） */
+  pinyinUnlockedCount: number;
   /** 达标目标 WPM（默认 35） */
   targetWpm: number;
   /** 单键达标最小样本数（默认 30） */
@@ -49,6 +68,8 @@ export interface KeybrProfile {
   totalWordsCompleted: number;
   /** 累计正确击键数 */
   totalKeystrokes: number;
+  /** 词库模式（默认 english，与 26 键熟练度完全共享） */
+  wordListMode: WordListMode;
   /** 最近一次更新时间 */
   updatedAt: number;
 }
@@ -99,4 +120,6 @@ export interface KeybrEngineConfig {
   maxLatencyMs?: number;
   /** 初始解锁字母数，默认 6 */
   initialUnlockedCount?: number;
+  /** 初始词库模式，默认 english */
+  wordListMode?: WordListMode;
 }

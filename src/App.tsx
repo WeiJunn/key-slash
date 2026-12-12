@@ -4,19 +4,23 @@ import { RoguelikeArena } from './components/RoguelikeArena';
 import { AppMode, TopNav } from './components/TopNav';
 import { TypingTrainer } from './components/TypingTrainer';
 import { keybrEngine } from './engine/KeybrEngine';
-import { Letter } from './engine/types';
+import { Letter, WordListMode } from './engine/types';
 
 export const App: React.FC = () => {
   const [mode, setMode] = useState<AppMode>('trainer');
   const [focusKey, setFocusKey] = useState<Letter | null>(null);
   const [muted, setMuted] = useState(false);
   const [unlockedCount, setUnlockedCount] = useState(
-    () => keybrEngine.getProfile().unlockedCount
+    () => keybrEngine.getActiveUnlockedCount()
+  );
+  const [wordListMode, setWordListMode] = useState<WordListMode>(
+    () => keybrEngine.getWordListMode()
   );
 
   useEffect(() => {
     return keybrEngine.subscribe(() => {
-      setUnlockedCount(keybrEngine.getProfile().unlockedCount);
+      setUnlockedCount(keybrEngine.getActiveUnlockedCount());
+      setWordListMode(keybrEngine.getWordListMode());
     });
   }, []);
 
@@ -36,6 +40,7 @@ export const App: React.FC = () => {
         mode={mode}
         muted={muted}
         unlockedCount={unlockedCount}
+        wordListMode={wordListMode}
         onSwitchMode={setMode}
         onToggleMute={handleToggleMute}
       />

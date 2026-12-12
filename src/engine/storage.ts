@@ -1,4 +1,10 @@
-import { KeybrProfile, KeyStat, LETTER_UNLOCK_ORDER, Letter } from './types';
+import {
+  LETTER_UNLOCK_ORDER,
+  type KeybrProfile,
+  type KeyStat,
+  type Letter,
+  type WordListMode,
+} from './types';
 
 const STORAGE_KEY = 'keyslash_keybr_profile_v1';
 const CURRENT_VERSION = 1;
@@ -22,20 +28,26 @@ export function createInitialKeyStat(letter: Letter, targetWpm: number): KeyStat
 export function createDefaultProfile(
   initialUnlockedCount = 6,
   targetWpm = 35,
-  minSamples = 30
+  minSamples = 30,
+  wordListMode: WordListMode = 'english',
+  initialPinyinUnlockedCount = initialUnlockedCount
 ): KeybrProfile {
   const stats: Record<string, KeyStat> = {};
   for (const letter of LETTER_UNLOCK_ORDER) {
     stats[letter] = createInitialKeyStat(letter, targetWpm);
   }
+  const clampCount = (n: number) =>
+    Math.max(1, Math.min(LETTER_UNLOCK_ORDER.length, n));
   return {
     version: CURRENT_VERSION,
-    unlockedCount: Math.max(1, Math.min(LETTER_UNLOCK_ORDER.length, initialUnlockedCount)),
+    unlockedCount: clampCount(initialUnlockedCount),
+    pinyinUnlockedCount: clampCount(initialPinyinUnlockedCount),
     targetWpm,
     minSamples,
     stats,
     totalWordsCompleted: 0,
     totalKeystrokes: 0,
+    wordListMode,
     updatedAt: Date.now(),
   };
 }
@@ -44,22 +56,30 @@ export function createDefaultProfile(
 export function loadProfile(
   initialUnlockedCount = 6,
   targetWpm = 35,
-  minSamples = 30
+  minSamples = 30,
+  wordListMode: WordListMode = 'english'
 ): KeybrProfile {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      return createDefaultProfile(initialUnlockedCount, targetWpm, minSamples);
+      return createDefaultProfile(initialUnlockedCount, targetWpm, minSamples, wordListMode);
     }
     const parsed = JSON.parse(raw) as Partial<KeybrProfile>;
     if (!parsed || typeof parsed !== 'object') {
-      return createDefaultProfile(initialUnlockedCount, targetWpm, minSamples);
+      return createDefaultProfile(initialUnlockedCount, targetWpm, minSamples, wordListMode);
     }
+
+    const resolvedMode: WordListMode =
+      parsed.wordListMode === 'pinyin' || parsed.wordListMode === 'english'
+        ? parsed.wordListMode
+        : wordListMode;
 
     const base = createDefaultProfile(
       parsed.unlockedCount ?? initialUnlockedCount,
       parsed.targetWpm ?? targetWpm,
-      parsed.minSamples ?? minSamples
+      parsed.minSamples ?? minSamples,
+      resolvedMode,
+      parsed.pinyinUnlockedCount ?? initialUnlockedCount
     );
 
     if (parsed.stats && typeof parsed.stats === 'object') {

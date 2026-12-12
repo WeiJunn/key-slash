@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeybrEngine } from '../engine/KeybrEngine';
-import { Letter } from '../engine/types';
+import { Letter, WordListMode } from '../engine/types';
 import { audioManager } from '../audio/AudioManager';
 import { LetterProgressBar } from './LetterProgressBar';
 import { VirtualKeyboard } from './VirtualKeyboard';
@@ -172,11 +172,30 @@ export const TypingTrainer: React.FC<TypingTrainerProps> = ({
   ]);
 
   const profile = engine.getProfile();
+  const wordListMode = profile.wordListMode;
+  const activeUnlockedCount = engine.getActiveUnlockedCount();
   const allStats = engine.getAllStatsInUnlockOrder();
   const weakestKey = engine.getWeakestKey();
   const weakestStat = engine.getKeyStat(weakestKey);
   const unlockedSet = engine.getUnlockedSet();
   const poolSize = engine.getUnlockedWordPoolSize();
+
+  const handleSwitchWordListMode = useCallback(
+    (nextMode: WordListMode, btn?: HTMLButtonElement | null) => {
+      btn?.blur();
+      if (engine.getWordListMode() === nextMode) return;
+      engine.setWordListMode(nextMode);
+      const nextFocusKey = focusKey && engine.isUnlocked(focusKey) ? focusKey : null;
+      if (nextFocusKey !== focusKey) {
+        onChangeFocusKey(null);
+      }
+      setWords(engine.generateLessonWords(LESSON_WORD_COUNT, nextFocusKey));
+      setCursor(0);
+      setHadErrorAtCursor(false);
+      engine.resetKeystrokeTimer();
+    },
+    [engine, focusKey, onChangeFocusKey]
+  );
 
   const liveWpm = useMemo(() => {
     if (!sessionStartMs || sessionHits < 5) {
@@ -193,7 +212,7 @@ export const TypingTrainer: React.FC<TypingTrainerProps> = ({
     <main className="trainer-page">
       <LetterProgressBar
         stats={allStats}
-        unlockedCount={profile.unlockedCount}
+        unlockedCount={activeUnlockedCount}
         weakestKey={weakestKey}
         focusKey={focusKey}
         onSelectFocusKey={onChangeFocusKey}
@@ -244,10 +263,30 @@ export const TypingTrainer: React.FC<TypingTrainerProps> = ({
         <div className="typing-stage-top">
           <span className="stage-hint">
             {focusKey
-              ? `🎯 正在针对字母 [${focusKey.toUpperCase()}] 进行高频特训（按 Esc 退出）`
-              : `💡 直接盲打即可 · 当前词库 ${poolSize} 词 · 薄弱键 [${weakestKey.toUpperCase()}] 已自动加强`}
+              ? `🎯 正在针对字母 [${focusKey.toUpperCase()}] 进行${
+                  wordListMode === 'pinyin' ? '拼音声韵' : '英文'
+                }高频特训（按 Esc 退出）`
+              : wordListMode === 'pinyin'
+                ? `💡 拼音声韵盲打（与英文共享 26 键熟练度）· 当前拼音池 ${poolSize} 词 · 薄弱键 [${weakestKey.toUpperCase()}] 已自动加强`
+                : `💡 直接盲打即可 · 当前词库 ${poolSize} 词 · 薄弱键 [${weakestKey.toUpperCase()}] 已自动加强`}
           </span>
           <div className="stage-controls">
+            <div className="wordlist-switcher" role="group" aria-label="练习词库切换">
+              <button
+                type="button"
+                className={`wordlist-pill ${wordListMode === 'english' ? 'active' : ''}`}
+                onClick={(e) => handleSwitchWordListMode('english', e.currentTarget)}
+              >
+                英文
+              </button>
+              <button
+                type="button"
+                className={`wordlist-pill ${wordListMode === 'pinyin' ? 'active' : ''}`}
+                onClick={(e) => handleSwitchWordListMode('pinyin', e.currentTarget)}
+              >
+                拼音声韵
+              </button>
+            </div>
             <label className="wpm-slider-label">
               目标 WPM: <strong>{profile.targetWpm}</strong>
               <input
@@ -285,7 +324,7 @@ export const TypingTrainer: React.FC<TypingTrainerProps> = ({
                   regenerateLesson();
                 }
               }}
-              disabled={profile.unlockedCount >= 26}
+              disabled={activeUnlockedCount >= 26}
               title="手动解锁下一个字母（适合进阶玩家或快速体验）"
             >
               + 解锁下个字母
