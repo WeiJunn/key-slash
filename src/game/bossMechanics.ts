@@ -3,6 +3,37 @@
  * 不依赖 DOM、Canvas 或引擎单例，便于用 node --test 直接验证。
  */
 
+/** 无尽波次轮换出现的 4 位巨型 Boss */
+export type WaveBossKind =
+  | 'boss_golem'
+  | 'boss_executioner'
+  | 'boss_bringer'
+  | 'boss_nightborne';
+
+/** 严格按 1→石魔、2→亡灵处刑者、3→死亡使者、4→暗夜魔剑士循环 */
+export const WAVE_BOSS_ROTATION: readonly WaveBossKind[] = [
+  'boss_golem',
+  'boss_executioner',
+  'boss_bringer',
+  'boss_nightborne',
+];
+
+export function getWaveBossKind(wave: number): WaveBossKind {
+  const safeWave = Math.max(1, Math.floor(wave) || 1);
+  return WAVE_BOSS_ROTATION[(safeWave - 1) % WAVE_BOSS_ROTATION.length];
+}
+
+const WAVE_BOSS_NAMES: Record<WaveBossKind, string> = {
+  boss_golem: '远古机甲石魔',
+  boss_executioner: '亡灵处刑者',
+  boss_bringer: '死亡使者',
+  boss_nightborne: '暗夜魔剑士',
+};
+
+export function getWaveBossName(kind: WaveBossKind): string {
+  return WAVE_BOSS_NAMES[kind];
+}
+
 /** Boss 技能完整冷却（秒） */
 export const BOSS_SKILL_COOLDOWN_MAX = 9.0;
 /** Boss 刚刷出时的初始技能冷却（秒） */

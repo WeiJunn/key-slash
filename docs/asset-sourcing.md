@@ -136,6 +136,9 @@ public/assets/ATTRIBUTIONS.md
 | Monsters Creatures Fantasy 2 | https://luizmelo.itch.io/monsters-creatures-fantasy-2 | LuizMelo | CC0 1.0 | 是 | 否 | 2026-12-04 | `public/assets/third-party/luizmelo/monsters-creatures-fantasy-2/` |
 | Evil Wizard 2 | https://luizmelo.itch.io/evil-wizard-2 | LuizMelo | CC0 1.0 | 是 | 否 | 2026-12-05 | `public/assets/third-party/luizmelo/evil-wizard-2/` |
 | Boss: Mecha-Stone Golem [FREE] | https://darkpixel-kronovi.itch.io/mecha-golem-free | Kronovi- | Free Commercial | 是 | 建议 | 2026-12-07 | `public/assets/third-party/kronovi/mecha-stone-golem/` |
+| Boss: Undead Executioner [FREE] | https://darkpixel-kronovi.itch.io/undead-executioner | Kronovi- | Free Commercial | 是 | 建议 | 2026-12-07 | `public/assets/third-party/kronovi/undead-executioner/` |
+| Bringer Of Death (Free) | https://clembod.itch.io/bringer-of-death-free | Clembod | Free Commercial | 是 | 否 | 2026-12-07 | `public/assets/third-party/clembod/bringer-of-death/` |
+| NightBorne Warrior (Free) | https://creativekind.itch.io/nightborne-warrior | CreativeKind | Free Commercial | 是 | 否 | 2026-12-07 | `public/assets/third-party/creativekind/nightborne-warrior/` |
 
 ## 六、执行流程
 

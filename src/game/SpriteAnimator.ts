@@ -5,7 +5,10 @@
  * 在未加载外部 PNG 时，自动回退至高对比度像素几何矢量绘制。
  */
 
-import { getWhiteSilhouetteCanvas } from './spriteTintCache';
+import {
+  getTintedSpriteCanvas,
+  getWhiteSilhouetteCanvas,
+} from './spriteTintCache';
 
 export interface SpriteSheetConfig {
   /** 图片路径或 DataURL */
@@ -119,6 +122,48 @@ export class SpriteAnimator {
       : this.image;
     ctx.drawImage(
       frameImage,
+      sx,
+      sy,
+      this.config.frameWidth,
+      this.config.frameHeight,
+      -drawWidth / 2,
+      -drawHeight / 2,
+      drawWidth,
+      drawHeight
+    );
+    ctx.restore();
+  }
+
+  /**
+   * 按指定帧绘制纯色剪影（用于 Boss 空间瞬移的紫色残影）。
+   * 染色结果由 spriteTintCache 烘焙缓存，主循环只做普通 drawImage。
+   */
+  public drawFrameTinted(
+    ctx: CanvasRenderingContext2D,
+    frameIndex: number,
+    x: number,
+    y: number,
+    drawWidth: number,
+    drawHeight: number,
+    color: string,
+    flipX = false,
+    alpha = 1
+  ): void {
+    if (!this.isReady() || !this.image || !this.config) return;
+    const clamped = Math.max(0, Math.min(this.config.frameCount - 1, frameIndex));
+    const sx = ((this.config.startCol ?? 0) + clamped) * this.config.frameWidth;
+    const sy = (this.config.row ?? 0) * this.config.frameHeight;
+    const tinted = getTintedSpriteCanvas(this.image, color, 'solid') ?? this.image;
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.globalAlpha = alpha;
+    ctx.translate(Math.round(x), Math.round(y));
+    if (flipX) {
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(
+      tinted,
       sx,
       sy,
       this.config.frameWidth,

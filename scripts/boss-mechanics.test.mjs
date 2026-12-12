@@ -10,6 +10,9 @@ import {
   buildBossPhrase,
   getPerimeterPoint,
   getWaveConfig,
+  getWaveBossKind,
+  getWaveBossName,
+  WAVE_BOSS_ROTATION,
   pickShortMissileWord,
   pickThreeLetterWord,
   resolveSpacebarAction,
@@ -18,6 +21,46 @@ import {
 import { CLEAN_WORD_LIST } from '../src/engine/wordlist.ts';
 
 const INITIAL_LETTERS = ['e', 'n', 'i', 't', 'r', 'l'];
+
+test('wave boss rotation cycles golem, executioner, bringer and nightborne in order', () => {
+  assert.deepEqual(WAVE_BOSS_ROTATION, [
+    'boss_golem',
+    'boss_executioner',
+    'boss_bringer',
+    'boss_nightborne',
+  ]);
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6, 7, 8, 9].map(getWaveBossKind),
+    [
+      'boss_golem',
+      'boss_executioner',
+      'boss_bringer',
+      'boss_nightborne',
+      'boss_golem',
+      'boss_executioner',
+      'boss_bringer',
+      'boss_nightborne',
+      'boss_golem',
+    ]
+  );
+});
+
+test('wave boss kind normalizes invalid wave numbers and remains deterministic', () => {
+  assert.equal(getWaveBossKind(0), 'boss_golem');
+  assert.equal(getWaveBossKind(-7), 'boss_golem');
+  assert.equal(getWaveBossKind(1.9), 'boss_golem');
+  assert.equal(getWaveBossKind(2.9), 'boss_executioner');
+  assert.equal(getWaveBossKind(Number.NaN), 'boss_golem');
+  assert.equal(getWaveBossKind(13), 'boss_golem');
+  assert.equal(getWaveBossKind(14), 'boss_executioner');
+});
+
+test('wave boss names match the four rotating bosses', () => {
+  assert.equal(getWaveBossName('boss_golem'), '远古机甲石魔');
+  assert.equal(getWaveBossName('boss_executioner'), '亡灵处刑者');
+  assert.equal(getWaveBossName('boss_bringer'), '死亡使者');
+  assert.equal(getWaveBossName('boss_nightborne'), '暗夜魔剑士');
+});
 
 function seededRandom(seed) {
   let state = seed >>> 0;

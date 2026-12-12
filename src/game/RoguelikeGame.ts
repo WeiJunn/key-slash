@@ -14,10 +14,13 @@ import {
   buildBossPhrase,
   getPerimeterPoint,
   getWaveConfig,
+  getWaveBossKind,
+  getWaveBossName,
   pickShortMissileWord,
   pickThreeLetterWord,
   resolveSpacebarAction,
   tickBossSkillCooldown,
+  WaveBossKind,
 } from './bossMechanics';
 import {
   ENEMY_ARCHETYPES,
@@ -126,6 +129,9 @@ const ENEMY_ACCENT_COLORS: Record<EnemyKind, string> = {
   boss_wizard: '#c084fc',
   boss_prism: '#f59e0b',
   boss_golem: '#22d3ee',
+  boss_executioner: '#4ade80',
+  boss_bringer: '#a855f7',
+  boss_nightborne: '#d946ef',
 };
 
 const NORMAL_ENEMY_DRAW_SIZES: Record<Exclude<EnemyKind, 'elite'>, number> = {
@@ -142,6 +148,9 @@ const NORMAL_ENEMY_DRAW_SIZES: Record<Exclude<EnemyKind, 'elite'>, number> = {
   boss_wizard: 280,
   boss_prism: 196,
   boss_golem: 270,
+  boss_executioner: 230,
+  boss_bringer: 310,
+  boss_nightborne: 260,
 };
 
 /** 从实际序列帧的 alpha 包围盒测得，只用于视觉标记，不参与碰撞判定 */
@@ -185,13 +194,41 @@ const ENEMY_VISUAL_PROFILES: Record<EnemyKind, EnemyVisualProfile> = {
     centerX: -0.01,
     centerY: -0.035,
   },
+  boss_executioner: {
+    width: 0.45,
+    height: 0.62,
+    centerX: 0.065,
+    centerY: 0.02,
+  },
+  boss_bringer: {
+    width: 0.286,
+    height: 0.581,
+    centerX: 0.257,
+    centerY: 0.199,
+  },
+  boss_nightborne: {
+    width: 0.438,
+    height: 0.362,
+    centerX: -0.044,
+    centerY: 0.119,
+  },
 };
 
 const DEFAULT_FACING_LEFT = new Set<EnemyKind>([
   'elite',
   'light_bandit',
   'heavy_bandit',
+  'boss_bringer',
 ]);
+
+function isWaveBossKind(kind: EnemyKind): kind is WaveBossKind {
+  return (
+    kind === 'boss_golem' ||
+    kind === 'boss_executioner' ||
+    kind === 'boss_bringer' ||
+    kind === 'boss_nightborne'
+  );
+}
 
 const ENEMY_TAG_CHAR_WIDTH = 9.6;
 const ENEMY_TAG_PAD_X = 9;
@@ -666,6 +703,153 @@ export class RoguelikeGame {
     loop: false,
   });
 
+  // 亡灵处刑者 Boss（Kronovi-，100×100 单帧，默认朝右）
+  public readonly bossExecutionerIdleSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/undead-executioner/idle.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 4,
+    fps: 7,
+    loop: true,
+  });
+  public readonly bossExecutionerEnragedSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/undead-executioner/idle2.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 8,
+    fps: 9,
+    loop: true,
+  });
+  public readonly bossExecutionerAttackSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/undead-executioner/attacking.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 13,
+    fps: 14,
+    loop: false,
+  });
+  public readonly bossExecutionerSkillSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/undead-executioner/skill1.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 12,
+    fps: 13,
+    loop: false,
+  });
+  public readonly bossExecutionerSummonSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/undead-executioner/summon.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 5,
+    fps: 10,
+    loop: false,
+  });
+  public readonly bossExecutionerDeathSprite = new SpriteAnimator({
+    src: '/assets/third-party/kronovi/undead-executioner/death.png',
+    frameWidth: 100,
+    frameHeight: 100,
+    frameCount: 18,
+    fps: 13,
+    loop: false,
+  });
+
+  // 死亡使者 Boss（Clembod，140×93 宽幅单帧，默认朝左，必须保持 140:93）
+  public readonly bossBringerIdleSprite = new SpriteAnimator({
+    src: '/assets/third-party/clembod/bringer-of-death/idle.png',
+    frameWidth: 140,
+    frameHeight: 93,
+    frameCount: 8,
+    fps: 8,
+    loop: true,
+  });
+  public readonly bossBringerWalkSprite = new SpriteAnimator({
+    src: '/assets/third-party/clembod/bringer-of-death/walk.png',
+    frameWidth: 140,
+    frameHeight: 93,
+    frameCount: 8,
+    fps: 10,
+    loop: true,
+  });
+  public readonly bossBringerAttackSprite = new SpriteAnimator({
+    src: '/assets/third-party/clembod/bringer-of-death/attack.png',
+    frameWidth: 140,
+    frameHeight: 93,
+    frameCount: 10,
+    fps: 13,
+    loop: false,
+  });
+  public readonly bossBringerCastSprite = new SpriteAnimator({
+    src: '/assets/third-party/clembod/bringer-of-death/cast.png',
+    frameWidth: 140,
+    frameHeight: 93,
+    frameCount: 9,
+    fps: 11,
+    loop: false,
+  });
+  public readonly bossBringerHurtSprite = new SpriteAnimator({
+    src: '/assets/third-party/clembod/bringer-of-death/hurt.png',
+    frameWidth: 140,
+    frameHeight: 93,
+    frameCount: 3,
+    fps: 16,
+    loop: false,
+  });
+  public readonly bossBringerDeathSprite = new SpriteAnimator({
+    src: '/assets/third-party/clembod/bringer-of-death/death.png',
+    frameWidth: 140,
+    frameHeight: 93,
+    frameCount: 10,
+    fps: 11,
+    loop: false,
+  });
+
+  // 暗夜魔剑士 Boss（CreativeKind，80×80 单帧，5 行序列帧，默认朝右）
+  public readonly bossNightborneIdleSprite = new SpriteAnimator({
+    src: '/assets/third-party/creativekind/nightborne-warrior/sheet.png',
+    frameWidth: 80,
+    frameHeight: 80,
+    frameCount: 9,
+    row: 0,
+    fps: 10,
+    loop: true,
+  });
+  public readonly bossNightborneRunSprite = new SpriteAnimator({
+    src: '/assets/third-party/creativekind/nightborne-warrior/sheet.png',
+    frameWidth: 80,
+    frameHeight: 80,
+    frameCount: 6,
+    row: 1,
+    fps: 12,
+    loop: true,
+  });
+  public readonly bossNightborneAttackSprite = new SpriteAnimator({
+    src: '/assets/third-party/creativekind/nightborne-warrior/sheet.png',
+    frameWidth: 80,
+    frameHeight: 80,
+    frameCount: 12,
+    row: 2,
+    fps: 16,
+    loop: false,
+  });
+  public readonly bossNightborneHurtSprite = new SpriteAnimator({
+    src: '/assets/third-party/creativekind/nightborne-warrior/sheet.png',
+    frameWidth: 80,
+    frameHeight: 80,
+    frameCount: 5,
+    row: 3,
+    fps: 16,
+    loop: false,
+  });
+  public readonly bossNightborneDeathSprite = new SpriteAnimator({
+    src: '/assets/third-party/creativekind/nightborne-warrior/sheet.png',
+    frameWidth: 80,
+    frameHeight: 80,
+    frameCount: 23,
+    row: 4,
+    fps: 15,
+    loop: false,
+  });
+
   // 真实 CC0 / 开源像素弹道、特效与旋转金币贴图
   private readonly fxFireballImg = new Image();
   private readonly fxMagicOrbImg = new Image();
@@ -767,6 +951,10 @@ export class RoguelikeGame {
     y: number;
     life: number;
     maxLife: number;
+    kind?: EnemyKind;
+    drawWidth?: number;
+    drawHeight?: number;
+    flipX?: boolean;
   }> = [];
   private empCooldown = 0;
 
@@ -890,6 +1078,18 @@ export class RoguelikeGame {
         return isTakingHit
           ? this.bossGolemArmorBuffSprite
           : this.bossGolemIdleSprite;
+      case 'boss_executioner':
+        return isTakingHit
+          ? this.bossExecutionerSkillSprite
+          : this.bossExecutionerIdleSprite;
+      case 'boss_bringer':
+        return isTakingHit
+          ? this.bossBringerHurtSprite
+          : this.bossBringerIdleSprite;
+      case 'boss_nightborne':
+        return isTakingHit
+          ? this.bossNightborneHurtSprite
+          : this.bossNightborneIdleSprite;
     }
   }
 
@@ -922,6 +1122,12 @@ export class RoguelikeGame {
         return this.bossWizardDeathSprite;
       case 'boss_golem':
         return this.bossGolemDeathSprite;
+      case 'boss_executioner':
+        return this.bossExecutionerDeathSprite;
+      case 'boss_bringer':
+        return this.bossBringerDeathSprite;
+      case 'boss_nightborne':
+        return this.bossNightborneDeathSprite;
     }
   }
 
@@ -931,10 +1137,92 @@ export class RoguelikeGame {
     isBoss: boolean
   ): number {
     if (kind === 'boss_golem') return 270;
+    if (kind === 'boss_executioner') return 230;
+    if (kind === 'boss_bringer') return 310;
+    if (kind === 'boss_nightborne') return 260;
     if (kind === 'boss_prism') return 196;
     if (isBoss || kind === 'boss_wizard') return 280;
     if (isElite || kind === 'elite') return 156;
     return NORMAL_ENEMY_DRAW_SIZES[kind];
+  }
+
+  /** 绘制宽高：宽幅帧（死亡使者 140:93）保持宽高比，其余方形帧取 size×size */
+  private getEnemyDrawDimensions(
+    kind: EnemyKind,
+    isElite: boolean,
+    isBoss: boolean
+  ): { width: number; height: number } {
+    if (kind === 'boss_bringer') {
+      return { width: 310, height: 206 };
+    }
+    const size = this.getEnemyDrawSize(kind, isElite, isBoss);
+    return { width: size, height: size };
+  }
+
+  private getWaveBossIdleAnimator(
+    kind: WaveBossKind,
+    enraged: boolean
+  ): SpriteAnimator {
+    switch (kind) {
+      case 'boss_golem':
+        return enraged ? this.bossGolemGlowingSprite : this.bossGolemIdleSprite;
+      case 'boss_executioner':
+        return enraged
+          ? this.bossExecutionerEnragedSprite
+          : this.bossExecutionerIdleSprite;
+      case 'boss_bringer':
+        return enraged ? this.bossBringerWalkSprite : this.bossBringerIdleSprite;
+      case 'boss_nightborne':
+        return enraged
+          ? this.bossNightborneRunSprite
+          : this.bossNightborneIdleSprite;
+    }
+  }
+
+  private getWaveBossSkillAnimator(
+    kind: WaveBossKind,
+    action: NonNullable<Enemy['bossActionAnim']>
+  ): SpriteAnimator {
+    switch (kind) {
+      case 'boss_golem':
+        switch (action) {
+          case 'ranged':
+            return this.bossGolemRangedSprite;
+          case 'slam':
+            return this.bossGolemSlamSprite;
+          case 'laser_cast':
+            return this.bossGolemLaserCastSprite;
+          case 'armor_buff':
+            return this.bossGolemArmorBuffSprite;
+        }
+      case 'boss_executioner':
+        if (action === 'slam') return this.bossExecutionerSummonSprite;
+        if (action === 'laser_cast' || action === 'ranged') {
+          return this.bossExecutionerAttackSprite;
+        }
+        return this.bossExecutionerSkillSprite;
+      case 'boss_bringer':
+        return action === 'laser_cast' || action === 'armor_buff'
+          ? this.bossBringerCastSprite
+          : this.bossBringerAttackSprite;
+      case 'boss_nightborne':
+        return this.bossNightborneAttackSprite;
+    }
+  }
+
+  private getWaveBossIntermissionAnimator(
+    kind: WaveBossKind
+  ): SpriteAnimator {
+    switch (kind) {
+      case 'boss_golem':
+        return this.bossGolemBlockSprite;
+      case 'boss_executioner':
+        return this.bossExecutionerSkillSprite;
+      case 'boss_bringer':
+        return this.bossBringerCastSprite;
+      case 'boss_nightborne':
+        return this.bossNightborneAttackSprite;
+    }
   }
 
   private getEnemySpriteOffsetY(e: Enemy): number {
@@ -943,18 +1231,25 @@ export class RoguelikeGame {
 
   /** 当前精灵帧的实际可见范围，供锁定框、护盾、光环等视觉标记使用 */
   private getEnemyVisualBounds(e: Enemy): EnemyVisualBounds {
-    const drawSize = this.getEnemyDrawSize(e.kind, e.isElite, !!e.isBoss);
+    const dimensions = this.getEnemyDrawDimensions(
+      e.kind,
+      e.isElite,
+      !!e.isBoss
+    );
     const profile = ENEMY_VISUAL_PROFILES[e.kind];
     return {
-      cx: profile.centerX * drawSize,
-      cy: profile.centerY * drawSize + this.getEnemySpriteOffsetY(e),
-      halfW: (profile.width * drawSize) / 2,
-      halfH: (profile.height * drawSize) / 2,
+      cx: profile.centerX * dimensions.width,
+      cy: profile.centerY * dimensions.height + this.getEnemySpriteOffsetY(e),
+      halfW: (profile.width * dimensions.width) / 2,
+      halfH: (profile.height * dimensions.height) / 2,
     };
   }
 
   private getEnemyDeathDuration(kind: EnemyKind, isElite: boolean): number {
     if (kind === 'boss_golem') return 0.86;
+    if (kind === 'boss_executioner') return 1.38;
+    if (kind === 'boss_bringer') return 0.9;
+    if (kind === 'boss_nightborne') return 1.53;
     if (kind === 'boss_wizard') return 0.7;
     if (isElite || kind === 'elite') return 0.56;
     if (kind === 'slime') return 0.82;
@@ -1750,7 +2045,7 @@ export class RoguelikeGame {
         if (enemy.kind === 'boss_prism') {
           this.performBossPhaseBlink(enemy);
         }
-        if (enemy.kind === 'boss_golem') {
+        if (isWaveBossKind(enemy.kind)) {
           const totalPhases = enemy.bossPhasesTotal ?? 5;
           if (
             !enemy.bossIntermissionDone &&
@@ -2635,7 +2930,13 @@ export class RoguelikeGame {
     forceElite: boolean,
     forcedKind?: Exclude<
       EnemyKind,
-      'elite' | 'boss_wizard' | 'boss_prism' | 'boss_golem'
+      | 'elite'
+      | 'boss_wizard'
+      | 'boss_prism'
+      | 'boss_golem'
+      | 'boss_executioner'
+      | 'boss_bringer'
+      | 'boss_nightborne'
     >
   ): boolean {
     const activeInitials = this.collectActiveInitials();
@@ -2781,18 +3082,13 @@ export class RoguelikeGame {
       '#fde047'
     );
     this.juice.addDirectionalShake(0, 1, 13);
-    this.juice.spawnFloatingText(
-      this.bossIntroX,
-      this.bossIntroY - 118,
-      '⚡ 震地降临!',
-      '#fde047',
-      1.25
-    );
     this.emitHud(true);
   }
 
   /** 刷出本波巨型 Boss（多段空格连词 + 双技能交替） */
   private spawnBoss(spawnX: number, spawnY: number): void {
+    const bossKind = getWaveBossKind(this.wave);
+    const bossName = getWaveBossName(bossKind);
     const activeInitials = this.collectActiveInitials();
     const word = this.createBossPhrase(activeInitials);
     const avgWpm = this.engine.getAverageWpm();
@@ -2815,10 +3111,16 @@ export class RoguelikeGame {
       patrol.minY,
       patrol.maxY
     );
+    const openingSkill: NonNullable<Enemy['bossNextSkill']> =
+      bossKind === 'boss_executioner'
+        ? 'split'
+        : bossKind === 'boss_nightborne'
+        ? 'missiles'
+        : 'beam';
 
     this.enemies.push({
       id: this.nextEnemyId++,
-      kind: 'boss_golem',
+      kind: bossKind,
       x: startPoint.x,
       y: startPoint.y,
       vx: 0,
@@ -2826,7 +3128,7 @@ export class RoguelikeGame {
       radius: 48,
       word,
       typedIndex: 0,
-      speed: 30 * wpmScale,
+      speed: 30 * wpmScale * (bossKind === 'boss_nightborne' ? 1.25 : 1),
       knockResist: 0.28,
       flying: true,
       xpScale: 1.0,
@@ -2844,7 +3146,7 @@ export class RoguelikeGame {
       bossSkillCdFlashTimer: 0,
       bossCastAnimTimer: 0,
       bossActionAnim: null,
-      bossNextSkill: 'beam',
+      bossNextSkill: openingSkill,
       bossBeamCharge: 0,
       bossBeamChargeMax: 0,
       bossBeamFireTimer: 0,
@@ -2865,6 +3167,14 @@ export class RoguelikeGame {
       hasEnteredArena: true,
       alive: true,
     });
+
+    this.juice.spawnFloatingText(
+      startPoint.x,
+      startPoint.y - 118,
+      `⚡ ${bossName} 震地降临!`,
+      '#fde047',
+      1.25
+    );
   }
 
   /**
@@ -2909,13 +3219,13 @@ export class RoguelikeGame {
     action?: Enemy['bossActionAnim']
   ): void {
     boss.bossCastAnimTimer = BOSS_CAST_ANIM_DURATION;
-    this.bossWizardAttackSprite.reset();
-    if (boss.kind !== 'boss_golem' || !action) return;
+    if (boss.kind === 'boss_wizard' || boss.kind === 'boss_prism') {
+      this.bossWizardAttackSprite.reset();
+      return;
+    }
+    if (!isWaveBossKind(boss.kind) || !action) return;
     boss.bossActionAnim = action;
-    if (action === 'ranged') this.bossGolemRangedSprite.reset();
-    else if (action === 'slam') this.bossGolemSlamSprite.reset();
-    else if (action === 'laser_cast') this.bossGolemLaserCastSprite.reset();
-    else if (action === 'armor_buff') this.bossGolemArmorBuffSprite.reset();
+    this.getWaveBossSkillAnimator(boss.kind, action).reset();
   }
 
   /**
@@ -2924,6 +3234,10 @@ export class RoguelikeGame {
    */
   private castBossSkill(boss: Enemy): void {
     if (boss.bossInvulnerable) return;
+
+    if (boss.kind === 'boss_nightborne') {
+      this.performBossPhaseBlink(boss);
+    }
 
     if (boss.enraged) {
       const combo: 'blind' | 'beam' =
@@ -2988,7 +3302,9 @@ export class RoguelikeGame {
     boss.knockY = 0;
     boss.scaleX = 1;
     boss.scaleY = 1;
-    this.bossGolemBlockSprite.reset();
+    if (isWaveBossKind(boss.kind)) {
+      this.getWaveBossIntermissionAnimator(boss.kind).reset();
+    }
 
     audioManager.playBossEntrance();
     this.juice.spawnShockwave(boss.x, boss.y, 230, '#22d3ee');
@@ -3183,7 +3499,9 @@ export class RoguelikeGame {
     boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
     boss.bossNextSkill = 'blind';
     boss.bossPerimeterT = 0.5;
-    this.bossGolemArmorBuffSprite.reset();
+    if (isWaveBossKind(boss.kind)) {
+      this.getWaveBossSkillAnimator(boss.kind, 'armor_buff').reset();
+    }
     audioManager.playShieldBreak();
     audioManager.playSeismicSlam();
     this.juice.spawnShockwave(boss.x, boss.y, 260, '#fb7185');
@@ -3223,8 +3541,64 @@ export class RoguelikeGame {
     this.tryFinishBossIntermission(crystal.crystalOwnerId);
   }
 
-  /** 棱镜 Boss 空间瞬移：留下紫金残影并闪现至战场另一侧 */
+  /** Boss 空间瞬移：棱镜在中心周围换位，波次 Boss 沿外圈闪现，均留下残影 */
   private performBossPhaseBlink(boss: Enemy): void {
+    if (boss.isBoss && boss.kind !== 'boss_prism') {
+      const patrol = this.getBossPatrolBounds();
+      const oldT = boss.bossPerimeterT ?? 0;
+      const direction = Math.random() < 0.5 ? -1 : 1;
+      const delta = direction * (0.45 + Math.random() * 0.7);
+      const dimensions = this.getEnemyDrawDimensions(
+        boss.kind,
+        boss.isElite,
+        true
+      );
+      const flipX = DEFAULT_FACING_LEFT.has(boss.kind)
+        ? boss.x < this.width / 2
+        : boss.x > this.width / 2;
+      const fromX = boss.x;
+      const fromY = boss.y;
+
+      for (let i = 0; i < 3; i++) {
+        const point = getPerimeterPoint(
+          oldT + delta * (i / 4),
+          patrol.minX,
+          patrol.maxX,
+          patrol.minY,
+          patrol.maxY
+        );
+        this.bossAfterimages.push({
+          x: point.x,
+          y: point.y,
+          life: 0.34 - i * 0.06,
+          maxLife: 0.34,
+          kind: boss.kind,
+          drawWidth: dimensions.width,
+          drawHeight: dimensions.height,
+          flipX,
+        });
+      }
+
+      const nextT = ((oldT + delta) % 4 + 4) % 4;
+      const next = getPerimeterPoint(
+        nextT,
+        patrol.minX,
+        patrol.maxX,
+        patrol.minY,
+        patrol.maxY
+      );
+      this.juice.spawnShockwave(fromX, fromY, 88, '#a855f7');
+      boss.bossPerimeterT = nextT;
+      boss.x = next.x;
+      boss.y = next.y;
+      boss.scaleX = 0.7;
+      boss.scaleY = 1.3;
+      boss.flashTimer = 0.08;
+      audioManager.playBossBlink();
+      this.juice.spawnShockwave(boss.x, boss.y, 110, '#fde047');
+      return;
+    }
+
     const cx = this.width / 2;
     const cy = this.height / 2;
     const curAngle = Math.atan2(boss.y - cy, boss.x - cx);
@@ -3266,7 +3640,9 @@ export class RoguelikeGame {
     boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
     boss.bossCastAnimTimer = 0.85;
     boss.bossActionAnim = 'armor_buff';
-    this.bossGolemArmorBuffSprite.reset();
+    if (isWaveBossKind(boss.kind)) {
+      this.getWaveBossSkillAnimator(boss.kind, 'armor_buff').reset();
+    }
 
     const duration = Math.min(6.0, 4.6 + (this.wave - 1) * 0.25);
     this.blindTimer = Math.max(this.blindTimer, duration);
@@ -3376,7 +3752,9 @@ export class RoguelikeGame {
     boss.bossBeamCharge = chargeDuration;
     boss.bossCastAnimTimer = chargeDuration;
     boss.bossActionAnim = 'laser_cast';
-    this.bossGolemLaserCastSprite.reset();
+    if (isWaveBossKind(boss.kind)) {
+      this.getWaveBossSkillAnimator(boss.kind, 'laser_cast').reset();
+    }
     boss.bossBeamTargetAngle = Math.atan2(
       this.height / 2 - (boss.y + 38),
       this.width / 2 - boss.x
@@ -3763,6 +4141,23 @@ export class RoguelikeGame {
     this.bossGolemLaserCastSprite.update(dt);
     this.bossGolemArmorBuffSprite.update(dt);
     this.bossGolemDeathSprite.update(dt);
+    this.bossExecutionerIdleSprite.update(dt);
+    this.bossExecutionerEnragedSprite.update(dt);
+    this.bossExecutionerAttackSprite.update(dt);
+    this.bossExecutionerSkillSprite.update(dt);
+    this.bossExecutionerSummonSprite.update(dt);
+    this.bossExecutionerDeathSprite.update(dt);
+    this.bossBringerIdleSprite.update(dt);
+    this.bossBringerWalkSprite.update(dt);
+    this.bossBringerAttackSprite.update(dt);
+    this.bossBringerCastSprite.update(dt);
+    this.bossBringerHurtSprite.update(dt);
+    this.bossBringerDeathSprite.update(dt);
+    this.bossNightborneIdleSprite.update(dt);
+    this.bossNightborneRunSprite.update(dt);
+    this.bossNightborneAttackSprite.update(dt);
+    this.bossNightborneHurtSprite.update(dt);
+    this.bossNightborneDeathSprite.update(dt);
 
     // 更新尸体倒地动画与 2 秒半透明停留消散
     for (let i = this.corpses.length - 1; i >= 0; i--) {
@@ -4257,8 +4652,8 @@ export class RoguelikeGame {
       }
 
       if (e.isBoss) {
-        if (e.kind === 'boss_golem') {
-          // 石魔本体沿最外圈顺时针巡航，绝不贴脸；转阶段无敌时定格在上方外缘
+        if (isWaveBossKind(e.kind)) {
+          // 四位波次 Boss 沿最外圈顺时针巡航，绝不贴脸；转阶段无敌时定格在上方外缘
           if (e.bossInvulnerable) {
             e.vx = 0;
             e.vy = 0;
@@ -4760,7 +5155,9 @@ export class RoguelikeGame {
     ctx.fill();
     ctx.restore();
 
-    const label = `⚠ WARNING · WAVE ${this.wave} 远古机甲石魔 降临`;
+    const bossKind = getWaveBossKind(this.wave);
+    const bossName = getWaveBossName(bossKind);
+    const label = `⚠ WARNING · WAVE ${this.wave} ${bossName} 降临`;
     const fontSize = Math.max(13, Math.min(21, w / 32));
     ctx.save();
     ctx.font = `900 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -4990,14 +5387,18 @@ export class RoguelikeGame {
         alpha = 0.58 * fadeRatio;
       }
 
-      const drawSize = this.getEnemyDrawSize(c.kind, c.isElite, false);
+      const dimensions = this.getEnemyDrawDimensions(
+        c.kind,
+        c.isElite,
+        false
+      );
       deathAnim.drawFrame(
         ctx,
         frameIdx,
         c.x,
         c.y + (c.isElite ? -4 : c.kind === 'slime' ? 2 : -2),
-        drawSize,
-        drawSize,
+        dimensions.width,
+        dimensions.height,
         c.flipX,
         alpha,
         false
@@ -5661,15 +6062,68 @@ export class RoguelikeGame {
   }
 
   private drawEnemies(ctx: CanvasRenderingContext2D): void {
-    // 绘制棱镜 Boss 瞬移残影
-    if (
-      this.bossAfterimages.length > 0 &&
-      this.bossPrismCastImg.complete &&
-      this.bossPrismCastImg.naturalWidth > 0
-    ) {
-      const ghostSize = 196;
+    // 绘制 Boss 瞬移残影：棱镜使用紫金法相，波次 Boss 使用紫色剪影
+    if (this.bossAfterimages.length > 0) {
       for (const ghost of this.bossAfterimages) {
         const a = Math.max(0, ghost.life / ghost.maxLife) * 0.42;
+        if (
+          ghost.kind &&
+          ghost.kind !== 'boss_prism' &&
+          isWaveBossKind(ghost.kind)
+        ) {
+          const animator = this.getWaveBossIdleAnimator(ghost.kind, true);
+          const width = ghost.drawWidth ?? 260;
+          const height = ghost.drawHeight ?? 260;
+          const frame =
+            Math.floor(this.elapsedSec * 20 + ghost.x) %
+            Math.max(1, animator.getFrameCount());
+
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = a * 0.75;
+          const glow = ctx.createRadialGradient(
+            ghost.x,
+            ghost.y,
+            4,
+            ghost.x,
+            ghost.y,
+            Math.max(width, height) * 0.46
+          );
+          glow.addColorStop(0, 'rgba(168, 85, 247, 0.42)');
+          glow.addColorStop(0.6, 'rgba(217, 70, 239, 0.16)');
+          glow.addColorStop(1, 'rgba(168, 85, 247, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(
+            ghost.x,
+            ghost.y,
+            Math.max(width, height) * 0.46,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+          ctx.restore();
+
+          animator.drawFrameTinted(
+            ctx,
+            frame,
+            ghost.x,
+            ghost.y,
+            width,
+            height,
+            '#a855f7',
+            ghost.flipX ?? false,
+            a * 0.9
+          );
+          continue;
+        }
+        if (
+          !this.bossPrismCastImg.complete ||
+          this.bossPrismCastImg.naturalWidth <= 0
+        ) {
+          continue;
+        }
+        const ghostSize = 196;
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
         ctx.globalAlpha = a;
@@ -5785,6 +6239,77 @@ export class RoguelikeGame {
           },
           isFlashing
         );
+        ctx.restore();
+
+        if (e.bossInvulnerable) {
+          this.drawBossGolemShield(ctx, visual);
+        }
+      } else if (isWaveBossKind(e.kind)) {
+        const dimensions = this.getEnemyDrawDimensions(
+          e.kind,
+          e.isElite,
+          true
+        );
+        const isCharging = (e.bossBeamCharge ?? 0) > 0;
+        const isFiring = (e.bossBeamFireTimer ?? 0) > 0;
+        let animator: SpriteAnimator = this.getWaveBossIdleAnimator(
+          e.kind,
+          e.enraged
+        );
+        if (e.bossInvulnerable) {
+          animator = this.getWaveBossIntermissionAnimator(e.kind);
+        } else if (isCharging || isFiring) {
+          animator = this.getWaveBossSkillAnimator(e.kind, 'laser_cast');
+        } else if ((e.bossCastAnimTimer ?? 0) > 0 && e.bossActionAnim) {
+          animator = this.getWaveBossSkillAnimator(e.kind, e.bossActionAnim);
+        }
+
+        const defaultLeft = DEFAULT_FACING_LEFT.has(e.kind);
+        const shouldFlip = defaultLeft ? e.x < this.width / 2 : flipX;
+        const spriteOffsetY = this.getEnemySpriteOffsetY(e);
+        const hover = Math.sin(e.animPhase * 0.7) * 3;
+        const breath = 1 + Math.sin(e.animPhase * 0.86) * 0.02;
+
+        ctx.save();
+        ctx.translate(0, hover);
+        ctx.scale(breath, breath);
+        if (isTakingHit) {
+          const hitAnimator = this.getEnemyAnimator(e.kind, true);
+          const hitProg = Math.min(0.99, 1 - e.hitAnimTimer / 0.16);
+          const hitFrame = Math.floor(hitProg * hitAnimator.getFrameCount());
+          hitAnimator.drawFrame(
+            ctx,
+            hitFrame,
+            0,
+            spriteOffsetY,
+            dimensions.width,
+            dimensions.height,
+            shouldFlip,
+            1,
+            isFlashing
+          );
+        } else {
+          animator.draw(
+            ctx,
+            0,
+            spriteOffsetY,
+            dimensions.width,
+            dimensions.height,
+            shouldFlip,
+            (c) => {
+              c.fillStyle = isFlashing
+                ? '#ffffff'
+                : ENEMY_ACCENT_COLORS[e.kind];
+              c.fillRect(
+                -dimensions.width / 2,
+                -dimensions.height / 2,
+                dimensions.width,
+                dimensions.height
+              );
+            },
+            isFlashing
+          );
+        }
         ctx.restore();
 
         if (e.bossInvulnerable) {
@@ -6754,17 +7279,13 @@ export class RoguelikeGame {
       0,
       Math.min(1, (phasesRem - 1 + curPhaseRatio) / phasesTotal)
     );
-    const crystalCount = this.enemies.reduce(
-      (count, e) =>
-        count +
-        (e.alive && e.isBossCrystal && e.crystalOwnerId === boss.id ? 1 : 0),
-      0
-    );
+    const bossKind = getWaveBossKind(this.wave);
+    const bossName = getWaveBossName(bossKind);
     const titleText = boss.bossInvulnerable
-      ? `🛡️ 转阶段 · 剩余 ${crystalCount} 颗星渊水晶!`
+      ? `🛡️ ${bossName} · 转阶段 · 击碎星渊水晶!`
       : enraged
-      ? `🔥 远古机甲石魔 · 狂暴 (WAVE ${this.wave})`
-      : `✦ 远古机甲石魔 · WAVE ${this.wave}`;
+      ? `🔥 ${bossName} · P2 狂暴`
+      : `✦ ${bossName} · WAVE ${this.wave}`;
 
     const skillNameMap: Record<string, string> = {
       beam: '虚空激光',

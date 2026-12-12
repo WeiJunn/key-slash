@@ -94,7 +94,10 @@ export type EnemyKind =
   | 'elite'
   | 'boss_wizard'
   | 'boss_prism'
-  | 'boss_golem';
+  | 'boss_golem'
+  | 'boss_executioner'
+  | 'boss_bringer'
+  | 'boss_nightborne';
 
 /** 植物大战僵尸式波次状态机 */
 export type WavePhase = 'spawning' | 'clearing' | 'boss_intro' | 'boss_fight';
