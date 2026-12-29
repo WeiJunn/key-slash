@@ -35,23 +35,35 @@ export function getWaveBossName(kind: WaveBossKind): string {
 }
 
 /** Boss 技能完整冷却（秒） */
-export const BOSS_SKILL_COOLDOWN_MAX = 9.0;
+export const BOSS_SKILL_COOLDOWN_MAX = 10.5;
 /** Boss 刚刷出时的初始技能冷却（秒） */
-export const BOSS_SKILL_INITIAL_COOLDOWN = 4.2;
+export const BOSS_SKILL_INITIAL_COOLDOWN = 5.2;
 /** 每次打错减少的 Boss 技能冷却（秒） */
-export const BOSS_MISTAKE_CD_PENALTY = 1.5;
+export const BOSS_MISTAKE_CD_PENALTY = 1.0;
 /** 减 CD / 施放后的短促高亮时长（秒） */
 export const BOSS_SKILL_FLASH_DURATION = 0.35;
 /** 同屏 Boss 分裂小怪存活上限 */
-export const BOSS_MINION_CAP = 6;
+export const BOSS_MINION_CAP = 4;
 /** 单次分裂最多召唤的小怪数量 */
-export const BOSS_SPLIT_COUNT = 3;
+export const BOSS_SPLIT_COUNT = 2;
 /** 冰冻时 Boss 技能冷却推进倍率 */
 export const BOSS_SKILL_FROZEN_TICK_SCALE = 0.42;
+/** P2 狂暴阶段 Boss 技能冷却推进倍率 */
+export const BOSS_ENRAGED_CD_TICK_SCALE = 1.18;
 /** Boss 召唤物 / 飞弹登场速度缓冲时长（秒） */
-export const BOSS_SPAWN_GRACE_SEC = 0.8;
+export const BOSS_SPAWN_GRACE_SEC = 1.1;
 /** 登场缓冲期间移速倍率 */
-export const BOSS_SPAWN_GRACE_SPEED_SCALE = 0.5;
+export const BOSS_SPAWN_GRACE_SPEED_SCALE = 0.45;
+/** 半血转阶段星渊水晶数量 */
+export const BOSS_CRYSTAL_COUNT = 3;
+/** 星渊水晶单词最小长度 */
+export const BOSS_CRYSTAL_WORD_MIN_LEN = 4;
+/** 星渊水晶单词最大长度 */
+export const BOSS_CRYSTAL_WORD_MAX_LEN = 5;
+/** 转阶段初始骚扰飞弹冷却（秒） */
+export const BOSS_INTERMISSION_INITIAL_HARASS_CD = 4.2;
+/** P2 狂暴破盾后初始技能冷却（秒） */
+export const BOSS_P2_INITIAL_SKILL_CD = 3.8;
 
 export interface BossPhraseOptions {
   /** 当前已解锁词库（通常来自 KeybrEngine） */
@@ -91,6 +103,14 @@ export interface WaveConfig {
   bossSkillInitialCooldown: number;
   /** 单次暗影飞弹技能发射的飞弹数量 */
   missileCount: number;
+  /** 转阶段星渊水晶自爆倒计时（秒） */
+  crystalDuration: number;
+  /** 转阶段骚扰飞弹间隔（秒） */
+  harassInterval: number;
+  /** 虚空光束蓄力时长（秒） */
+  beamChargeDuration: number;
+  /** 星渊致盲持续时长（秒） */
+  blindDuration: number;
 }
 
 export type SpacebarAction = 'jam' | 'space' | 'emp';
@@ -172,16 +192,32 @@ export function getWaveConfig(wave: number): WaveConfig {
   const safeWave = Math.max(1, Math.floor(wave) || 1);
   return {
     quota: Math.min(34, 10 + (safeWave - 1) * 4),
-    bossPhases: Math.min(7, 5 + Math.floor((safeWave - 1) / 2)),
+    bossPhases: Math.min(6, 4 + Math.floor((safeWave - 1) / 2)),
     bossSkillCooldownMax: Math.max(
-      5.5,
-      Number((BOSS_SKILL_COOLDOWN_MAX - (safeWave - 1) * 0.7).toFixed(2))
+      6.8,
+      Number((BOSS_SKILL_COOLDOWN_MAX - (safeWave - 1) * 0.55).toFixed(2))
     ),
     bossSkillInitialCooldown: Math.max(
-      2.6,
-      Number((BOSS_SKILL_INITIAL_COOLDOWN - (safeWave - 1) * 0.4).toFixed(2))
+      3.4,
+      Number((BOSS_SKILL_INITIAL_COOLDOWN - (safeWave - 1) * 0.3).toFixed(2))
     ),
-    missileCount: Math.min(4, 2 + Math.floor((safeWave + 1) / 2)),
+    missileCount: Math.min(3, 2 + Math.floor((safeWave - 1) / 3)),
+    crystalDuration: Math.max(
+      9.0,
+      Number((12.0 - (safeWave - 1) * 0.45).toFixed(2))
+    ),
+    harassInterval: Math.max(
+      3.6,
+      Number((4.8 - (safeWave - 1) * 0.15).toFixed(2))
+    ),
+    beamChargeDuration: Math.max(
+      3.8,
+      Number((5.2 - (safeWave - 1) * 0.22).toFixed(2))
+    ),
+    blindDuration: Math.min(
+      4.5,
+      Number((3.4 + (safeWave - 1) * 0.18).toFixed(2))
+    ),
   };
 }
 

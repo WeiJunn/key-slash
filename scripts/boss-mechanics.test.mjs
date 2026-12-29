@@ -3,10 +3,19 @@ import test from 'node:test';
 
 import {
   applyBossSkillMistakePenalty,
+  BOSS_CRYSTAL_COUNT,
+  BOSS_CRYSTAL_WORD_MAX_LEN,
+  BOSS_CRYSTAL_WORD_MIN_LEN,
+  BOSS_ENRAGED_CD_TICK_SCALE,
+  BOSS_INTERMISSION_INITIAL_HARASS_CD,
+  BOSS_MINION_CAP,
+  BOSS_MISTAKE_CD_PENALTY,
+  BOSS_P2_INITIAL_SKILL_CD,
   BOSS_SKILL_COOLDOWN_MAX,
   BOSS_SKILL_INITIAL_COOLDOWN,
   BOSS_SPAWN_GRACE_SEC,
   BOSS_SPAWN_GRACE_SPEED_SCALE,
+  BOSS_SPLIT_COUNT,
   buildBossPhrase,
   getPerimeterPoint,
   getWaveConfig,
@@ -162,14 +171,15 @@ test('3-letter minion picker synthesizes a unique-initial fallback and can retur
 });
 
 test('mistake penalty clamps Boss skill CD at zero and triggers a cast on next tick', () => {
+  assert.equal(BOSS_MISTAKE_CD_PENALTY, 1.0);
   assert.equal(
     applyBossSkillMistakePenalty(BOSS_SKILL_INITIAL_COOLDOWN),
-    BOSS_SKILL_INITIAL_COOLDOWN - 1.5
+    BOSS_SKILL_INITIAL_COOLDOWN - BOSS_MISTAKE_CD_PENALTY
   );
-  assert.equal(applyBossSkillMistakePenalty(1.2), 0);
+  assert.equal(applyBossSkillMistakePenalty(0.8), 0);
   assert.equal(applyBossSkillMistakePenalty(0), 0);
 
-  const punished = applyBossSkillMistakePenalty(1.0);
+  const punished = applyBossSkillMistakePenalty(0.8);
   const tick = tickBossSkillCooldown(
     punished,
     BOSS_SKILL_COOLDOWN_MAX,
@@ -249,32 +259,52 @@ test('Spacebar routing consumes spaces before EMP but still allows EMP otherwise
 test('endless wave config scales quota, boss phases, cooldowns and missiles', () => {
   assert.deepEqual(getWaveConfig(1), {
     quota: 10,
-    bossPhases: 5,
-    bossSkillCooldownMax: 9,
-    bossSkillInitialCooldown: 4.2,
-    missileCount: 3,
+    bossPhases: 4,
+    bossSkillCooldownMax: 10.5,
+    bossSkillInitialCooldown: 5.2,
+    missileCount: 2,
+    crystalDuration: 12,
+    harassInterval: 4.8,
+    beamChargeDuration: 5.2,
+    blindDuration: 3.4,
   });
   assert.equal(getWaveConfig(2).quota, 14);
   assert.equal(getWaveConfig(3).quota, 18);
   assert.equal(getWaveConfig(7).quota, 34);
   assert.equal(getWaveConfig(20).quota, 34);
-  assert.equal(getWaveConfig(2).bossPhases, 5);
-  assert.equal(getWaveConfig(3).bossPhases, 6);
-  assert.equal(getWaveConfig(5).bossPhases, 7);
-  assert.equal(getWaveConfig(99).bossPhases, 7);
-  assert.ok(Math.abs(getWaveConfig(3).bossSkillCooldownMax - 7.6) < 1e-9);
-  assert.equal(getWaveConfig(8).bossSkillCooldownMax, 5.5);
-  assert.ok(Math.abs(getWaveConfig(3).bossSkillInitialCooldown - 3.4) < 1e-9);
-  assert.equal(getWaveConfig(7).bossSkillInitialCooldown, 2.6);
+  assert.equal(getWaveConfig(2).bossPhases, 4);
+  assert.equal(getWaveConfig(3).bossPhases, 5);
+  assert.equal(getWaveConfig(5).bossPhases, 6);
+  assert.equal(getWaveConfig(99).bossPhases, 6);
+  assert.ok(Math.abs(getWaveConfig(3).bossSkillCooldownMax - 9.4) < 1e-9);
+  assert.equal(getWaveConfig(9).bossSkillCooldownMax, 6.8);
+  assert.ok(Math.abs(getWaveConfig(3).bossSkillInitialCooldown - 4.6) < 1e-9);
+  assert.equal(getWaveConfig(8).bossSkillInitialCooldown, 3.4);
   assert.deepEqual(
     [1, 2, 3, 4, 5, 6].map((wave) => getWaveConfig(wave).missileCount),
-    [3, 3, 4, 4, 4, 4]
+    [2, 2, 2, 3, 3, 3]
   );
+  assert.equal(getWaveConfig(3).crystalDuration, 11.1);
+  assert.equal(getWaveConfig(10).crystalDuration, 9.0);
+  assert.equal(getWaveConfig(3).harassInterval, 4.5);
+  assert.equal(getWaveConfig(12).harassInterval, 3.6);
+  assert.equal(getWaveConfig(3).beamChargeDuration, 4.76);
+  assert.equal(getWaveConfig(10).beamChargeDuration, 3.8);
+  assert.equal(getWaveConfig(3).blindDuration, 3.76);
+  assert.equal(getWaveConfig(10).blindDuration, 4.5);
 });
 
-test('spawn grace constants use an 0.8s half-speed buffer', () => {
-  assert.equal(BOSS_SPAWN_GRACE_SEC, 0.8);
-  assert.equal(BOSS_SPAWN_GRACE_SPEED_SCALE, 0.5);
+test('boss tuning and spawn grace constants use softened values', () => {
+  assert.equal(BOSS_SPAWN_GRACE_SEC, 1.1);
+  assert.equal(BOSS_SPAWN_GRACE_SPEED_SCALE, 0.45);
+  assert.equal(BOSS_SPLIT_COUNT, 2);
+  assert.equal(BOSS_MINION_CAP, 4);
+  assert.equal(BOSS_CRYSTAL_COUNT, 3);
+  assert.equal(BOSS_CRYSTAL_WORD_MIN_LEN, 4);
+  assert.equal(BOSS_CRYSTAL_WORD_MAX_LEN, 5);
+  assert.equal(BOSS_ENRAGED_CD_TICK_SCALE, 1.18);
+  assert.equal(BOSS_INTERMISSION_INITIAL_HARASS_CD, 4.2);
+  assert.equal(BOSS_P2_INITIAL_SKILL_CD, 3.8);
 });
 
 test('perimeter point walks clockwise across top, right, bottom and left edges', () => {

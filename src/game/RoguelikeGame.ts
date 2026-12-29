@@ -5,7 +5,14 @@ import { LETTER_UNLOCK_ORDER, Letter } from '../engine/types';
 import { DungeonBackground } from './DungeonBackground';
 import {
   applyBossSkillMistakePenalty,
+  BOSS_CRYSTAL_COUNT,
+  BOSS_CRYSTAL_WORD_MAX_LEN,
+  BOSS_CRYSTAL_WORD_MIN_LEN,
+  BOSS_ENRAGED_CD_TICK_SCALE,
+  BOSS_INTERMISSION_INITIAL_HARASS_CD,
   BOSS_MINION_CAP,
+  BOSS_MISTAKE_CD_PENALTY,
+  BOSS_P2_INITIAL_SKILL_CD,
   BOSS_SKILL_COOLDOWN_MAX,
   BOSS_SKILL_FLASH_DURATION,
   BOSS_SPAWN_GRACE_SEC,
@@ -1750,7 +1757,7 @@ export class RoguelikeGame {
       this.juice.spawnFloatingText(
         boss.x,
         boss.y - 42,
-        '技能 CD -1.5s!',
+        `技能 CD -${BOSS_MISTAKE_CD_PENALTY.toFixed(1)}s!`,
         '#fbbf24',
         1.0
       );
@@ -3281,7 +3288,7 @@ export class RoguelikeGame {
     boss.bossBeamFireTimer = 0;
     boss.bossCastAnimTimer = 0;
     boss.bossActionAnim = null;
-    boss.bossSkillCooldown = 2.6;
+    boss.bossSkillCooldown = BOSS_INTERMISSION_INITIAL_HARASS_CD;
     if (this.lockedEnemyId === boss.id) this.lockedEnemyId = null;
 
     // 转阶段聚焦水晶：清空残留召唤物/飞弹，保证 3 颗水晶首字母唯一且视线清晰
@@ -3312,7 +3319,7 @@ export class RoguelikeGame {
     this.juice.spawnFloatingText(
       this.width / 2,
       this.height / 2 - 96,
-      '🛡️ 转阶段! 限时击碎 4 颗星渊水晶破盾!',
+      `🛡️ 转阶段! 限时击碎 ${BOSS_CRYSTAL_COUNT} 颗星渊水晶破盾!`,
       '#7dd3fc',
       1.42
     );
@@ -3321,22 +3328,21 @@ export class RoguelikeGame {
     this.emitHud(true);
   }
 
-  /** 在四角外围位置刷出 4 颗 5~6 字母星渊水晶，倒计时紧凑并随波次收紧 */
+  /** 在三角外围位置刷出 3 颗 4~5 字母星渊水晶，倒计时随波次收紧 */
   private spawnBossCrystals(boss: Enemy): void {
     const leftX = 86;
-    const rightX = Math.max(leftX, this.width - leftX);
+    const rightX = Math.max(leftX, this.width - 86);
     const upperY = Math.max(168, Math.round(this.height * 0.36));
     const lowerY = Math.max(upperY + 90, this.height - 92);
     const positions = [
       { x: leftX, y: upperY },
       { x: rightX, y: upperY },
-      { x: Math.max(leftX + 54, Math.round(this.width * 0.28)), y: lowerY },
-      { x: Math.min(rightX - 54, Math.round(this.width * 0.72)), y: lowerY },
+      { x: Math.round(this.width / 2), y: lowerY },
     ];
-    const crystalDuration = Math.max(6.8, 9.2 - (this.wave - 1) * 0.45);
+    const crystalDuration = getWaveConfig(this.wave).crystalDuration;
     const excludeInitials = this.collectActiveInitials(boss.id);
 
-    for (const pos of positions) {
+    for (const pos of positions.slice(0, BOSS_CRYSTAL_COUNT)) {
       const word = this.pickBossCrystalWord(excludeInitials);
       if (!word) break;
       excludeInitials.add(word[0]);
@@ -3394,18 +3400,18 @@ export class RoguelikeGame {
     }
   }
 
-  /** 生成 5~6 字母、首字母未占用的高难水晶词；词库不可用时用已解锁字母合成。 */
+  /** 生成 4~5 字母、首字母未占用的水晶词；词库不可用时用已解锁字母合成。 */
   private pickBossCrystalWord(excludeInitials: Set<string>): string | null {
     const candidate = this.engine.nextUniqueWord({
       focusKey: this.engine.getWeakestKey(),
       excludeInitials,
-      minLength: 5,
-      maxLength: 6,
+      minLength: BOSS_CRYSTAL_WORD_MIN_LEN,
+      maxLength: BOSS_CRYSTAL_WORD_MAX_LEN,
     });
     const normalized = (candidate ?? '').toLowerCase().replace(/[^a-z]/g, '');
     if (
-      normalized.length >= 5 &&
-      normalized.length <= 6 &&
+      normalized.length >= BOSS_CRYSTAL_WORD_MIN_LEN &&
+      normalized.length <= BOSS_CRYSTAL_WORD_MAX_LEN &&
       !excludeInitials.has(normalized[0])
     ) {
       return normalized;
@@ -3418,7 +3424,7 @@ export class RoguelikeGame {
     if (!first) return null;
     const rest = letters.filter((letter) => letter !== first);
     const pick = (idx: number) => rest[idx % Math.max(1, rest.length)] ?? first;
-    return `${first}${pick(0)}${pick(1)}${pick(2)}${pick(3)}`;
+    return `${first}${pick(0)}${pick(1)}${pick(2)}`;
   }
 
   /** 转阶段护盾裂隙骚扰：发射 1 枚追踪暗影飞弹逼迫玩家切火保命 */
@@ -3433,9 +3439,9 @@ export class RoguelikeGame {
 
     const avgWpm = this.engine.getAverageWpm();
     const wpmScale = Math.max(0.75, Math.min(1.85, avgWpm / 34));
-    const speed = (68 + (this.wave - 1) * 5) * wpmScale;
+    const speed = (50 + (this.wave - 1) * 3.5) * wpmScale;
     const x = boss.x + (Math.random() - 0.5) * 60;
-    const y = boss.y + 42;
+    const y = boss.y + 18;
 
     this.enemies.push({
       id: this.nextEnemyId++,
@@ -3495,7 +3501,7 @@ export class RoguelikeGame {
     boss.enraged = true;
     boss.bossCastAnimTimer = 0.9;
     boss.bossActionAnim = 'armor_buff';
-    boss.bossSkillCooldown = 2.4;
+    boss.bossSkillCooldown = BOSS_P2_INITIAL_SKILL_CD;
     boss.bossSkillCdFlashTimer = BOSS_SKILL_FLASH_DURATION;
     boss.bossNextSkill = 'blind';
     boss.bossPerimeterT = 0.5;
@@ -3644,16 +3650,13 @@ export class RoguelikeGame {
       this.getWaveBossSkillAnimator(boss.kind, 'armor_buff').reset();
     }
 
-    const duration = Math.min(6.0, 4.6 + (this.wave - 1) * 0.25);
+    const duration = getWaveConfig(this.wave).blindDuration;
     this.blindTimer = Math.max(this.blindTimer, duration);
     this.blindFlashTimer = 0.34;
 
     if (boss.kind === 'boss_prism') {
       this.performBossPhaseBlink(boss);
     }
-
-    // 致盲同时在暗影外围放出 2 只 3 字母暗袭小怪，拉满视野受限的压迫感
-    this.spawnBossAmbushMinions(boss, 2);
 
     audioManager.playBossBlind();
     this.juice.spawnShockwave(this.width / 2, this.height / 2, 260, '#a855f7');
@@ -3668,77 +3671,6 @@ export class RoguelikeGame {
     this.emitHud(true);
   }
 
-  /** 致盲暗袭小怪：在黑暗外围刷出少量 3 字母突袭怪 */
-  private spawnBossAmbushMinions(boss: Enemy, count: number): void {
-    const aliveMinions = this.enemies.reduce(
-      (n, e) => n + (e.alive && e.isBossMinion ? 1 : 0),
-      0
-    );
-    const spawnCount = Math.max(0, Math.min(count, BOSS_MINION_CAP - aliveMinions));
-    if (spawnCount <= 0) return;
-
-    const avgWpm = this.engine.getAverageWpm();
-    const wpmScale = Math.max(0.75, Math.min(1.85, avgWpm / 34));
-    const waveRamp = 1 + (this.wave - 1) * 0.1;
-    const baseAngle = Math.random() * Math.PI * 2;
-    const cx = this.width / 2;
-    const cy = this.height / 2;
-
-    for (let i = 0; i < spawnCount; i++) {
-      const activeInitials = this.collectActiveInitials();
-      const word = pickThreeLetterWord({
-        words: this.engine.getUnlockedWords(),
-        unlockedLetters: this.engine.getUnlockedLetters(),
-        excludeInitials: activeInitials,
-      });
-      if (!word) break;
-
-      const ang = baseAngle + (i * Math.PI * 2) / spawnCount;
-      const distR = Math.max(210, Math.min(this.width, this.height) * 0.42);
-      const bounds = this.getArenaBounds(14);
-      const x = Math.max(bounds.minX, Math.min(bounds.maxX, cx + Math.cos(ang) * distR));
-      const y = Math.max(bounds.minY, Math.min(bounds.maxY, cy + Math.sin(ang) * distR));
-
-      this.enemies.push({
-        id: this.nextEnemyId++,
-        kind: i % 2 === 0 ? 'bat' : 'rat',
-        x,
-        y,
-        vx: 0,
-        vy: 0,
-        radius: 14,
-        word,
-        typedIndex: 0,
-        speed: 52 * wpmScale * waveRamp,
-        knockResist: 1.2,
-        flying: i % 2 === 0,
-        xpScale: 0.6,
-        curveAmp: 0,
-        curveFreq: 0,
-        dashCooldown: 0,
-        dashActiveTimer: 0,
-        enraged: false,
-        isElite: false,
-        isBossMinion: true,
-        spawnGraceTimer: BOSS_SPAWN_GRACE_SEC,
-        shieldActive: false,
-        flashTimer: 0.08,
-        hitAnimTimer: 0,
-        freezeTimer: 0,
-        burnAccum: 0,
-        scaleX: 1,
-        scaleY: 1,
-        knockX: 0,
-        knockY: 0,
-        animPhase: Math.random() * Math.PI * 2,
-        hasEnteredArena: true,
-        alive: true,
-      });
-      this.juice.spawnShockwave(x, y, 36, '#a855f7');
-    }
-    void boss;
-  }
-
   /** 棱镜 Boss 招牌技：虚空蓄力光束（蓄力期间敲完核心打断词可破除，否则射出贯穿光束扣血） */
   private castBossBeamSkill(boss: Enemy): void {
     boss.bossSkillCooldown = boss.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX;
@@ -3747,7 +3679,7 @@ export class RoguelikeGame {
     // 若上一次蓄力尚未结束，不重复叠加
     if ((boss.bossBeamCharge ?? 0) > 0) return;
 
-    const chargeDuration = Math.max(3.0, 4.3 - (this.wave - 1) * 0.25);
+    const chargeDuration = getWaveConfig(this.wave).beamChargeDuration;
     boss.bossBeamChargeMax = chargeDuration;
     boss.bossBeamCharge = chargeDuration;
     boss.bossCastAnimTimer = chargeDuration;
@@ -3833,8 +3765,12 @@ export class RoguelikeGame {
     const config = getWaveConfig(this.wave);
     const avgWpm = this.engine.getAverageWpm();
     const wpmScale = Math.max(0.7, Math.min(1.8, avgWpm / 34));
-    const waveRamp = 1 + (this.wave - 1) * 0.05;
-    const baseAngle = Math.random() * Math.PI * 2;
+    const missileSpeed = 50 * wpmScale * (1 + (this.wave - 1) * 0.04);
+    const outAngle = Math.atan2(
+      boss.y - this.height / 2,
+      boss.x - this.width / 2
+    );
+    const spread = config.missileCount > 1 ? Math.PI * 0.9 : 0;
 
     for (let i = 0; i < config.missileCount; i++) {
       const word = pickShortMissileWord({
@@ -3847,8 +3783,10 @@ export class RoguelikeGame {
       const radius = 15;
       const bounds = this.getArenaBounds(radius);
       const angle =
-        baseAngle + (i * Math.PI * 2) / Math.max(1, config.missileCount);
-      const dist = boss.radius + 30;
+        config.missileCount > 1
+          ? outAngle - spread / 2 + (i * spread) / (config.missileCount - 1)
+          : outAngle;
+      const dist = boss.radius + 26;
       const x = Math.max(
         bounds.minX,
         Math.min(bounds.maxX, boss.x + Math.cos(angle) * dist)
@@ -3863,12 +3801,12 @@ export class RoguelikeGame {
         kind: 'flying_eye',
         x,
         y,
-        vx: Math.cos(angle) * 62 * wpmScale,
-        vy: Math.sin(angle) * 62 * wpmScale,
+        vx: Math.cos(angle) * missileSpeed,
+        vy: Math.sin(angle) * missileSpeed,
         radius,
         word,
         typedIndex: 0,
-        speed: 62 * wpmScale * waveRamp,
+        speed: missileSpeed,
         knockResist: 1,
         flying: true,
         xpScale: 0,
@@ -3924,7 +3862,11 @@ export class RoguelikeGame {
       Math.min(BOSS_SPLIT_COUNT, BOSS_MINION_CAP - aliveMinions)
     );
     const minionKinds: EnemyKind[] = ['bat', 'rat', 'goblin'];
-    const baseAngle = Math.random() * Math.PI * 2;
+    const outAngle = Math.atan2(
+      boss.y - this.height / 2,
+      boss.x - this.width / 2
+    );
+    const spread = spawnCount > 1 ? Math.PI * 0.85 : 0;
 
     for (let i = 0; i < spawnCount; i++) {
       const word = pickThreeLetterWord({
@@ -3939,7 +3881,10 @@ export class RoguelikeGame {
         ENEMY_ARCHETYPES.find((a) => a.kind === kind) ?? ENEMY_ARCHETYPES[0];
       const radius = arch.radius;
       const bounds = this.getArenaBounds(radius);
-      const angle = baseAngle + (i * Math.PI * 2) / Math.max(1, spawnCount);
+      const angle =
+        spawnCount > 1
+          ? outAngle - spread / 2 + (i * spread) / (spawnCount - 1)
+          : outAngle;
       const dist = boss.radius + radius + 32;
       const x = Math.max(
         bounds.minX,
@@ -3961,7 +3906,7 @@ export class RoguelikeGame {
         radius,
         word,
         typedIndex: 0,
-        speed: Math.max(56, boss.speed * 1.9),
+        speed: Math.max(44, boss.speed * 1.45),
         knockResist: arch.knockResist,
         flying: arch.flying,
         xpScale: arch.xpScale * 0.6,
@@ -4440,11 +4385,11 @@ export class RoguelikeGame {
         if ((e.bossBeamFireTimer ?? 0) > 0) {
           e.bossBeamFireTimer = Math.max(0, (e.bossBeamFireTimer ?? 0) - dt);
         }
-        // 转阶段无敌期间：不放常规大招，但每 3.2s 从护盾裂隙发射 1 枚骚扰飞弹逼迫切火
+        // 转阶段无敌期间：不放常规大招，定时从护盾裂隙发射 1 枚骚扰飞弹逼迫切火
         if (e.bossInvulnerable) {
           e.bossSkillCooldown = Math.max(0, e.bossSkillCooldown - dt);
           if (e.bossSkillCooldown <= 0) {
-            e.bossSkillCooldown = Math.max(2.3, 3.2 - (this.wave - 1) * 0.15);
+            e.bossSkillCooldown = getWaveConfig(this.wave).harassInterval;
             this.spawnIntermissionHarassMissile(e);
           }
         } else {
@@ -4495,7 +4440,7 @@ export class RoguelikeGame {
             const skillTick = tickBossSkillCooldown(
               e.bossSkillCooldown,
               e.bossSkillCooldownMax ?? BOSS_SKILL_COOLDOWN_MAX,
-              dt * (e.enraged ? 1.35 : 1),
+              dt * (e.enraged ? BOSS_ENRAGED_CD_TICK_SCALE : 1),
               e.freezeTimer > 0
             );
             e.bossSkillCooldown = skillTick.cooldown;
@@ -4567,27 +4512,13 @@ export class RoguelikeGame {
           const shotDist = Math.hypot(shotX, shotY) || 1;
           e.alive = false;
           if (this.lockedEnemyId === e.id) this.lockedEnemyId = null;
-          // 水晶超时自爆：扣玩家 1 HP 且给 Boss 恢复 1 段血量！
-          const owner =
-            ownerId !== undefined
-              ? this.enemies.find((b) => b.alive && b.id === ownerId && b.isBoss)
-              : undefined;
-          let healedBoss = false;
-          if (
-            owner &&
-            owner.bossPhasesTotal &&
-            owner.bossPhasesRemaining !== undefined &&
-            owner.bossPhasesRemaining < owner.bossPhasesTotal
-          ) {
-            owner.bossPhasesRemaining += 1;
-            healedBoss = true;
-          }
+          // 水晶超时自爆：扣玩家 1 HP（不再给 Boss 回血）
           audioManager.playCorpseExplode();
           this.juice.spawnShockwave(e.x, e.y, 110, '#a855f7');
           this.juice.spawnFloatingText(
             e.x,
             e.y - 30,
-            healedBoss ? '💥 水晶自爆! -1 HP · BOSS +1段!' : '💥 水晶自爆! -1 HP',
+            '💥 水晶自爆! -1 HP',
             '#fb7185',
             1.3
           );
@@ -6634,7 +6565,7 @@ export class RoguelikeGame {
   /** 获取当前致盲状态下的可视聚光半径（最后 0.85s 平滑散开恢复视野） */
   private getBlindVisionRadius(): number {
     if (this.blindTimer <= 0) return Infinity;
-    const baseRadius = 162 + Math.sin(this.elapsedSec * 5.2) * 8;
+    const baseRadius = 195 + Math.sin(this.elapsedSec * 5.2) * 8;
     if (this.blindTimer < 0.85) {
       const recover = 1 - this.blindTimer / 0.85;
       const fullRadius = Math.hypot(this.width, this.height) * 0.72;
@@ -7060,7 +6991,7 @@ export class RoguelikeGame {
         const visionR = this.getBlindVisionRadius();
         if (t.dist > visionR) {
           const over = Math.min(1, (t.dist - visionR) / 95);
-          tagAlpha = Math.min(tagAlpha, Math.max(0.15, 1 - over * 0.85));
+          tagAlpha = Math.min(tagAlpha, Math.max(0.38, 1 - over * 0.62));
         }
       }
       ctx.globalAlpha = tagAlpha;
