@@ -13,17 +13,24 @@ import {
   BOSS_P2_INITIAL_SKILL_CD,
   BOSS_SKILL_COOLDOWN_MAX,
   BOSS_SKILL_INITIAL_COOLDOWN,
+  BOSS_SKILL_KITS,
   BOSS_SPAWN_GRACE_SEC,
   BOSS_SPAWN_GRACE_SPEED_SCALE,
   BOSS_SPLIT_COUNT,
   buildBossPhrase,
+  getBossNextSkillPreview,
+  getBossPatrolBounds,
+  getBossSkillKit,
+  getBossSkillLabel,
   getPerimeterPoint,
+  getSpriteAnchorOffset,
   getWaveConfig,
   getWaveBossKind,
   getWaveBossName,
   WAVE_BOSS_ROTATION,
   pickShortMissileWord,
   pickThreeLetterWord,
+  pickTwoLetterWord,
   resolveSpacebarAction,
   tickBossSkillCooldown,
 } from '../src/game/bossMechanics.ts';
@@ -415,6 +422,115 @@ test('short missile picker synthesizes a short fallback and can return null', ()
   }
 
   const impossible = pickShortMissileWord({
+    words: [],
+    unlockedLetters: ['e', 'n'],
+    excludeInitials: new Set(['e', 'n']),
+  });
+  assert.equal(impossible, null);
+});
+
+test('sprite anchor offset centers asymmetric boss frames in both orientations', () => {
+  const unflipped = getSpriteAnchorOffset(310, 206, 0.242, 0.192, false);
+  const flipped = getSpriteAnchorOffset(310, 206, 0.242, 0.192, true);
+  assert.ok(Math.abs(unflipped.x - -75.02) < 1e-6);
+  assert.ok(Math.abs(unflipped.y - -39.552) < 1e-6);
+  assert.ok(Math.abs(flipped.x - 75.02) < 1e-6);
+  assert.ok(Math.abs(flipped.y - -39.552) < 1e-6);
+
+  // 可见中心在未镜像时位于 +centerX*w，镜像后位于 -centerX*w，叠加偏移后均归零
+  assert.ok(Math.abs(unflipped.x + 0.242 * 310) < 1e-6);
+  assert.ok(Math.abs(flipped.x - 0.242 * 310) < 1e-6);
+  assert.ok(Math.abs(unflipped.y + 0.192 * 206) < 1e-6);
+});
+
+test('boss patrol bounds scale with viewport and stay valid on compact screens', () => {
+  assert.deepEqual(getBossPatrolBounds(960, 600), {
+    minX: 96,
+    maxX: 864,
+    minY: 142,
+    maxY: 504,
+  });
+  assert.deepEqual(getBossPatrolBounds(1920, 900), {
+    minX: 154,
+    maxX: 1766,
+    minY: 144,
+    maxY: 783,
+  });
+
+  const compact = getBossPatrolBounds(320, 240);
+  assert.ok(compact.minX >= 0 && compact.minX <= compact.maxX && compact.maxX <= 320);
+  assert.ok(compact.minY >= 0 && compact.minY <= compact.maxY && compact.maxY <= 240);
+});
+
+test('all four wave bosses have distinct non-overlapping skill kits and previews', () => {
+  const seenSkills = new Set();
+  for (const kind of WAVE_BOSS_ROTATION) {
+    const kit = getBossSkillKit(kind);
+    assert.deepEqual(kit, BOSS_SKILL_KITS[kind]);
+    assert.equal(kit.p1Rotation.length, 3);
+    assert.equal(kit.p2Combos.length, 2);
+
+    const ownSkills = new Set(kit.p1Rotation);
+    assert.equal(ownSkills.size, 3, `unique P1 skills for ${kind}`);
+
+    for (const skill of kit.p1Rotation) {
+      assert.ok(!seenSkills.has(skill), `duplicate skill across bosses: ${skill}`);
+      seenSkills.add(skill);
+      assert.ok(getBossSkillLabel(skill).length > 0);
+    }
+
+    for (const combo of kit.p2Combos) {
+      assert.equal(combo.length, 2);
+      assert.ok(ownSkills.has(combo[0]), `${kind} combo[0] belongs to kit`);
+      assert.ok(ownSkills.has(combo[1]), `${kind} combo[1] belongs to kit`);
+    }
+
+    const p1Preview = getBossNextSkillPreview(kind, 0, false);
+    const p2Preview = getBossNextSkillPreview(kind, 0, true);
+    assert.ok(p1Preview.startsWith('下招 · '));
+    assert.ok(p1Preview.includes(getBossSkillLabel(kit.p1Rotation[0])));
+    assert.ok(p2Preview.startsWith('狂暴 · '));
+    assert.ok(p2Preview.includes(getBossSkillLabel(kit.p2Combos[0][0])));
+    assert.ok(p2Preview.includes(getBossSkillLabel(kit.p2Combos[0][1])));
+  }
+  assert.equal(seenSkills.size, 12);
+});
+
+test('two-letter blade picker returns length-2 unlocked words with free initials', () => {
+  const random = seededRandom(23);
+  const dictionary = CLEAN_WORD_LIST.filter((word) => word.length === 2);
+  for (let i = 0; i < 300; i++) {
+    const unlocked = INITIAL_LETTERS.slice(0, 2 + (i % 5));
+    const occupied = new Set(unlocked.filter(() => random() < 0.45));
+    const word = pickTwoLetterWord({
+      words: dictionary,
+      unlockedLetters: unlocked,
+      excludeInitials: occupied,
+      random,
+    });
+    if (word === null) {
+      assert.ok(
+        unlocked.every((letter) => occupied.has(letter)),
+        'null only when every unlocked initial is occupied'
+      );
+      continue;
+    }
+    assert.equal(word.length, 2, `strict length 2: ${word}`);
+    assert.ok(!occupied.has(word[0]), `initial not occupied: ${word}`);
+    for (const ch of word) {
+      assert.ok(unlocked.includes(ch), `unlocked letter only: ${word}`);
+    }
+  }
+
+  const fallback = pickTwoLetterWord({
+    words: ['at'],
+    unlockedLetters: ['e', 'n', 'i'],
+    excludeInitials: new Set(['e']),
+  });
+  assert.equal(fallback?.length, 2);
+  assert.notEqual(fallback?.[0], 'e');
+
+  const impossible = pickTwoLetterWord({
     words: [],
     unlockedLetters: ['e', 'n'],
     excludeInitials: new Set(['e', 'n']),

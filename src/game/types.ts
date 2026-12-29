@@ -1,4 +1,5 @@
 import { Letter } from '../engine/types';
+import type { BossBeamStyle, BossProjectileStyle } from './bossMechanics';
 
 /** 可选出战主角 ID */
 export type HeroId = 'samurai' | 'assassin' | 'knight';
@@ -97,7 +98,8 @@ export type EnemyKind =
   | 'boss_golem'
   | 'boss_executioner'
   | 'boss_bringer'
-  | 'boss_nightborne';
+  | 'boss_nightborne'
+  | 'boss_wraith';
 
 /** 植物大战僵尸式波次状态机 */
 export type WavePhase = 'spawning' | 'clearing' | 'boss_intro' | 'boss_fight';
@@ -146,6 +148,20 @@ export interface Enemy {
   bossCastAnimTimer?: number;
   /** Boss 下一次施放的技能（虚空光束 / 致盲 / 分裂 / 暗影飞弹轮换） */
   bossNextSkill?: 'split' | 'missiles' | 'beam' | 'blind';
+  /** 波次 Boss 技能轮换步进索引 */
+  bossSkillStep?: number;
+  /** Boss 投射物视觉风格 */
+  bossProjectileStyle?: BossProjectileStyle;
+  /** Boss 蓄力大招视觉风格 */
+  bossBeamStyle?: BossBeamStyle;
+  /** 是否为亡灵处刑者的处刑死印 */
+  isBossDeathMark?: boolean;
+  /** 是否为死亡使者的暗影咒柱 */
+  isBossPillar?: boolean;
+  /** 是否为暗夜魔剑士的幻影分身 */
+  isBossClone?: boolean;
+  /** Boss 破招眩晕剩余时间（秒） */
+  bossStunTimer?: number;
   /** 棱镜 Boss 虚空光束蓄力剩余时间（秒） */
   bossBeamCharge?: number;
   /** 棱镜 Boss 虚空光束蓄力总时长（秒） */

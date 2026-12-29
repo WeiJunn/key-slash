@@ -34,6 +34,127 @@ export function getWaveBossName(kind: WaveBossKind): string {
   return WAVE_BOSS_NAMES[kind];
 }
 
+/** 四位波次 Boss 各自独立的 3 技能（共 12 个，零重叠） */
+export type BossSkillId =
+  | 'golem_laser'
+  | 'golem_arms'
+  | 'golem_quake'
+  | 'exec_wraiths'
+  | 'exec_scythes'
+  | 'exec_mark'
+  | 'bringer_pillars'
+  | 'bringer_blind'
+  | 'bringer_beam'
+  | 'night_blades'
+  | 'night_clones'
+  | 'night_nova';
+
+/** Boss 投射物外观形态 */
+export type BossProjectileStyle =
+  | 'orb'
+  | 'golem_arm'
+  | 'scythe'
+  | 'night_blade';
+
+/** Boss 蓄力大招视觉形态 */
+export type BossBeamStyle = 'golem_cyan' | 'bringer_void' | 'night_nova';
+
+export interface BossSkillKit {
+  p1Rotation: readonly [BossSkillId, BossSkillId, BossSkillId];
+  p2Combos: readonly [
+    readonly [BossSkillId, BossSkillId],
+    readonly [BossSkillId, BossSkillId]
+  ];
+  themeColor: string;
+  harassStyle: BossProjectileStyle;
+}
+
+export const BOSS_SKILL_KITS: Record<WaveBossKind, BossSkillKit> = {
+  boss_golem: {
+    p1Rotation: ['golem_laser', 'golem_arms', 'golem_quake'],
+    p2Combos: [
+      ['golem_laser', 'golem_arms'],
+      ['golem_quake', 'golem_arms'],
+    ],
+    themeColor: '#22d3ee',
+    harassStyle: 'golem_arm',
+  },
+  boss_executioner: {
+    p1Rotation: ['exec_wraiths', 'exec_scythes', 'exec_mark'],
+    p2Combos: [
+      ['exec_mark', 'exec_wraiths'],
+      ['exec_scythes', 'exec_wraiths'],
+    ],
+    themeColor: '#4ade80',
+    harassStyle: 'scythe',
+  },
+  boss_bringer: {
+    p1Rotation: ['bringer_pillars', 'bringer_blind', 'bringer_beam'],
+    p2Combos: [
+      ['bringer_blind', 'bringer_beam'],
+      ['bringer_pillars', 'bringer_blind'],
+    ],
+    themeColor: '#a855f7',
+    harassStyle: 'orb',
+  },
+  boss_nightborne: {
+    p1Rotation: ['night_blades', 'night_clones', 'night_nova'],
+    p2Combos: [
+      ['night_clones', 'night_blades'],
+      ['night_nova', 'night_blades'],
+    ],
+    themeColor: '#d946ef',
+    harassStyle: 'night_blade',
+  },
+};
+
+const BOSS_SKILL_LABELS: Record<BossSkillId, string> = {
+  golem_laser: '离子激光',
+  golem_arms: '机甲飞拳',
+  golem_quake: '震地裂岩',
+  exec_wraiths: '幽灵侍从',
+  exec_scythes: '旋风死神镰',
+  exec_mark: '处刑死印',
+  bringer_pillars: '暗影咒柱',
+  bringer_blind: '星渊致盲',
+  bringer_beam: '暗影死光',
+  night_blades: '虚空剑气',
+  night_clones: '暗夜分身',
+  night_nova: '虚空坍缩',
+};
+
+export function getBossSkillKit(kind: WaveBossKind): BossSkillKit {
+  return BOSS_SKILL_KITS[kind];
+}
+
+export function getBossSkillLabel(skill: BossSkillId): string {
+  return BOSS_SKILL_LABELS[skill];
+}
+
+export function getBossNextSkillPreview(
+  kind: WaveBossKind,
+  stepIndex: number,
+  enraged: boolean
+): string {
+  const kit = getBossSkillKit(kind);
+  const safeStep = Math.max(0, Math.floor(stepIndex) || 0);
+  if (enraged) {
+    const combo = kit.p2Combos[safeStep % kit.p2Combos.length];
+    return `狂暴 · ${getBossSkillLabel(combo[0])} + ${getBossSkillLabel(combo[1])}`;
+  }
+  const skill = kit.p1Rotation[safeStep % kit.p1Rotation.length];
+  return `下招 · ${getBossSkillLabel(skill)}`;
+}
+
+/** 暗影咒柱同屏上限 */
+export const BOSS_PILLAR_COUNT = 2;
+/** 存在暗影咒柱时 Boss 技能充能加速倍率 */
+export const BOSS_PILLAR_CD_BOOST = 1.35;
+/** 击碎暗影咒柱时延缓 Boss 技能 CD（秒） */
+export const BOSS_PILLAR_BREAK_CD_DELAY = 1.5;
+/** 破招（破印 / 破坍缩核）眩晕 Boss 时长（秒） */
+export const BOSS_COUNTER_STUN_SEC = 1.8;
+
 /** Boss 技能完整冷却（秒） */
 export const BOSS_SKILL_COOLDOWN_MAX = 10.5;
 /** Boss 刚刷出时的初始技能冷却（秒） */
@@ -157,6 +278,40 @@ export function getPerimeterPoint(
     return { x: maxX - width * edgeProgress, y: maxY };
   }
   return { x: minX, y: maxY - height * edgeProgress };
+}
+
+/**
+ * 计算精灵帧锚点偏移，使不对称裁切帧的可见主体中心精确落在逻辑坐标 (0, 0)。
+ * SpriteAnimator 会先 translate 再按 flipX 镜像，因此水平镜像时偏移符号需取反。
+ */
+export function getSpriteAnchorOffset(
+  width: number,
+  height: number,
+  centerX: number,
+  centerY: number,
+  flipX: boolean
+): { x: number; y: number } {
+  return {
+    x: (flipX ? 1 : -1) * centerX * width,
+    y: -centerY * height,
+  };
+}
+
+/**
+ * 计算波次 Boss 外圈顺时针巡航的安全矩形，按画布尺寸留出完整精灵与锁定框边距。
+ */
+export function getBossPatrolBounds(
+  width: number,
+  height: number
+): { minX: number; maxX: number; minY: number; maxY: number } {
+  const padX = Math.max(96, Math.round(width * 0.08));
+  const minX = Math.min(padX, Math.floor(width / 2));
+  const maxX = Math.max(minX, width - padX);
+  const padTop = Math.max(142, Math.round(height * 0.16));
+  const padBottom = Math.max(96, Math.round(height * 0.13));
+  const minY = Math.min(padTop, Math.floor(height / 2));
+  const maxY = Math.max(minY, height - padBottom);
+  return { minX, maxX, minY, maxY };
 }
 
 function normalizeWord(word: string): string {
@@ -381,6 +536,44 @@ export function pickShortMissileWord(
   if (!wantThree) return `${first}${second}`;
   const third = rest[1] ?? second;
   return `${first}${second}${third}`;
+}
+
+/**
+ * 虚空剑气短词：严格 2 字母、全部来自已解锁字母，且首字母避开同屏占用。
+ * 词库无可用项时用已解锁字母合成；所有可用首字母都被占用时返回 null。
+ */
+export function pickTwoLetterWord(
+  options: ShortMissileWordOptions
+): string | null {
+  const random = options.random ?? Math.random;
+  const unlocked = new Set(options.unlockedLetters.map((l) => l.toLowerCase()));
+  const excluded = new Set(
+    Array.from(options.excludeInitials ?? [], (l) => l.toLowerCase())
+  );
+
+  const pool = Array.from(
+    new Set(
+      options.words
+        .map(normalizeWord)
+        .filter(
+          (word) =>
+            word.length === 2 &&
+            Array.from(word).every((ch) => unlocked.has(ch)) &&
+            !excluded.has(word[0])
+        )
+    )
+  );
+  if (pool.length > 0) {
+    return pickRandom(pool, random);
+  }
+
+  const letters = options.unlockedLetters.map((l) => l.toLowerCase());
+  const first = letters.find((letter) => !excluded.has(letter));
+  if (!first) return null;
+
+  const rest = letters.filter((letter) => letter !== first);
+  const second = rest[0] ?? first;
+  return `${first}${second}`;
 }
 
 /** 打错惩罚：扣减 Boss 剩余技能 CD，最低钳制到 0。 */
