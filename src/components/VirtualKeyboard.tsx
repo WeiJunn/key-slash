@@ -82,6 +82,7 @@ for (const row of KEYBOARD_ROWS) {
 interface VirtualKeyboardProps {
   expectedChar: string;
   lastErrorKey: string | null;
+  lastHitKey?: string | null;
   statsMap: Record<string, KeyStat>;
   unlockedSet: Set<string>;
 }
@@ -89,11 +90,13 @@ interface VirtualKeyboardProps {
 export const VirtualKeyboard: React.FC<VirtualKeyboardProps> = ({
   expectedChar,
   lastErrorKey,
+  lastHitKey = null,
   statsMap,
   unlockedSet,
 }) => {
   const expectedLower = expectedChar.toLowerCase();
   const activeFinger = KEY_TO_FINGER[expectedLower];
+  const expectedDisplay = expectedLower === ' ' ? 'SPACE' : expectedLower.toUpperCase();
 
   // 计算当前待敲按键的提示透明度：随熟练度提升逐渐淡化，培养肌肉记忆
   const expectedStat = statsMap[expectedLower];
@@ -103,21 +106,17 @@ export const VirtualKeyboard: React.FC<VirtualKeyboardProps> = ({
 
   return (
     <section className="vkb-container" aria-label="八指分区虚拟键盘">
-      <div className="vkb-meta">
-        <span className="vkb-finger-guide">
-          建议指法：
-          <strong>
-            {activeFinger ? FINGER_NAMES[activeFinger] : '准备敲击'}
-          </strong>
-          {expectedChar === ' '
-            ? ' · 空格'
-            : expectedChar
-            ? ` · 按键 [${expectedChar.toUpperCase()}]`
-            : ''}
-        </span>
-        <span className="vkb-fade-note">
-          熟练度越高，键帽视觉引导越淡（当前提示强度 {Math.round(hintOpacity * 100)}%）
-        </span>
+      <div
+        className={`vkb-finger-guide ${activeFinger ? `finger-${activeFinger}` : ''}`}
+      >
+        {activeFinger && (
+          <>
+            <span className="vkb-finger-dot" aria-hidden="true" />
+            <span>
+              {FINGER_NAMES[activeFinger]} · {expectedDisplay}
+            </span>
+          </>
+        )}
       </div>
 
       <div className="vkb-rows">
@@ -126,8 +125,11 @@ export const VirtualKeyboard: React.FC<VirtualKeyboardProps> = ({
             {row.map((def) => {
               const isTarget = def.key === expectedLower;
               const isError = lastErrorKey === def.key;
+              const isHit = !isError && lastHitKey === def.key;
               const isLetter = /^[a-z]$/.test(def.key);
-              const isUnlocked = !isLetter || unlockedSet.has(def.key);
+              const isSpace = def.key === ' ';
+              const isInactive = !isLetter && !isSpace;
+              const isUnlocked = isSpace || (isLetter && unlockedSet.has(def.key));
               const keyStat = isLetter ? statsMap[def.key] : undefined;
               // 键帽颜色引导透明度：随该键熟练度自然淡出
               const zoneAlpha = keyStat
@@ -141,7 +143,9 @@ export const VirtualKeyboard: React.FC<VirtualKeyboardProps> = ({
                     def.wide ? 'is-space' : ''
                   } ${isTarget ? 'is-target' : ''} ${
                     isError ? 'is-error' : ''
-                  } ${!isUnlocked ? 'is-locked' : ''}`}
+                  } ${isHit ? 'is-hit' : ''} ${
+                    isInactive ? 'is-inactive' : !isUnlocked ? 'is-locked' : ''
+                  }`}
                   style={
                     {
                       '--zone-alpha': zoneAlpha,

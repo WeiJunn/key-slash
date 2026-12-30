@@ -1,29 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { audioManager } from './audio/AudioManager';
 import { RoguelikeArena } from './components/RoguelikeArena';
 import { AppMode, TopNav } from './components/TopNav';
 import { TypingTrainer } from './components/TypingTrainer';
 import { keybrEngine } from './engine/KeybrEngine';
-import { Letter, WordListMode } from './engine/types';
+import { Letter } from './engine/types';
 
 export const App: React.FC = () => {
   const [mode, setMode] = useState<AppMode>('trainer');
   const [focusKey, setFocusKey] = useState<Letter | null>(null);
   const [muted, setMuted] = useState(false);
-  const [unlockedCount, setUnlockedCount] = useState(
-    () => keybrEngine.getActiveUnlockedCount()
-  );
-  const [wordListMode, setWordListMode] = useState<WordListMode>(
-    () => keybrEngine.getWordListMode()
-  );
-
-  useEffect(() => {
-    return keybrEngine.subscribe(() => {
-      setUnlockedCount(keybrEngine.getActiveUnlockedCount());
-      setWordListMode(keybrEngine.getWordListMode());
-    });
-  }, []);
-
   const handleToggleMute = useCallback(() => {
     const next = audioManager.toggleMute();
     setMuted(next);
@@ -36,25 +22,26 @@ export const App: React.FC = () => {
 
   return (
     <div className={`app-shell ${mode === 'roguelike' ? 'is-roguelike' : ''}`}>
-      <TopNav
-        mode={mode}
-        muted={muted}
-        unlockedCount={unlockedCount}
-        wordListMode={wordListMode}
-        onSwitchMode={setMode}
-        onToggleMute={handleToggleMute}
-      />
-
       {mode === 'trainer' ? (
-        <TypingTrainer
-          engine={keybrEngine}
-          focusKey={focusKey}
-          onChangeFocusKey={setFocusKey}
-          onEnterRoguelike={() => setMode('roguelike')}
-        />
+        <>
+          <TopNav
+            mode={mode}
+            muted={muted}
+            onSwitchMode={setMode}
+            onToggleMute={handleToggleMute}
+          />
+          <TypingTrainer
+            engine={keybrEngine}
+            focusKey={focusKey}
+            onChangeFocusKey={setFocusKey}
+          />
+        </>
       ) : (
         <RoguelikeArena
           engine={keybrEngine}
+          onBack={() => setMode('trainer')}
+          muted={muted}
+          onToggleMute={handleToggleMute}
           onJumpToTraining={handleJumpToTraining}
         />
       )}

@@ -1,9 +1,6 @@
 import { Letter } from '../engine/types';
 import type { BossBeamStyle, BossProjectileStyle } from './bossMechanics';
 
-/** 可选出战主角 ID */
-export type HeroId = 'samurai' | 'assassin' | 'knight';
-
 /** 8 张 100% 纯控场与打字手感天赋 ID（零自动秒怪，全部服务于盲打控场） */
 export type SkillId =
   | 'blade_wave'
@@ -41,44 +38,8 @@ export interface FusionDefinition {
   desc: string;
 }
 
-/** 武器稀有度（元气骑士五档配色 + 金色超武） */
-export type WeaponRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
-
-/** 6 把 CC0 32×32 精绘控场传奇神器 ID */
-export type WeaponId =
-  | 'singing_sword'
-  | 'arc_blade'
-  | 'pulse_cannon'
-  | 'reaper_scythe'
-  | 'frost_starblade'
-  | 'storm_bow';
-
 /** 武器进化阶段：0 = 基础，1~3 = 心流进化 */
 export type WeaponStage = 0 | 1 | 2 | 3;
-
-/** 武器定义（支持自动进化形态） */
-export interface WeaponDefinition {
-  id: WeaponId;
-  name: string;
-  rarity: WeaponRarity;
-  rarityLabel: string;
-  rarityColor: string;
-  icon: string;
-  /** 真实 CC0 像素武器图标 PNG 路径 */
-  iconSrc: string;
-  typeLabel: string;
-  style: AttackStyle;
-  color: string;
-  desc: string;
-  /** 进化为超武所需的共鸣基础天赋 */
-  evolveSkillId: SkillId;
-  /** 超武进化后的名称 */
-  evolvedName: string;
-  /** 超武进化后的强化说明 */
-  evolvedDesc: string;
-  /** 是否已完成超武进化 */
-  evolved?: boolean;
-}
 
 /** 怪物视觉与生态种类（10 种差异化普通怪 + 暗黑精英/Boss） */
 export type EnemyKind =
@@ -222,15 +183,8 @@ export interface Enemy {
   alive: boolean;
 }
 
-/** 攻击弹道形态（6 把传奇神器差异化渲染） */
-export type AttackStyle =
-  | 'blade_wave'
-  | 'pierce_laser'
-  | 'rocket'
-  | 'blood_whip'
-  | 'crystal_katana'
-  | 'prism_bow'
-  | 'homing_orb';
+/** 攻击弹道形态（剑气斩击 + 折射魔球） */
+export type AttackStyle = 'blade_wave' | 'homing_orb';
 
 /** 重力黑洞漩涡实体（持续牵引附近敌人向中心聚拢，融合后结束时核爆） */
 export interface GravityWell {
@@ -240,17 +194,6 @@ export interface GravityWell {
   life: number;
   maxLife: number;
   supernova: boolean;
-}
-
-/** 贯穿全屏离子激光特效 */
-export interface LaserBeamFx {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  color: string;
-  life: number;
-  maxLife: number;
 }
 
 /** 战场互动机关类型 */
@@ -271,15 +214,6 @@ export interface ArenaProp {
   maxLife: number;
   flashTimer: number;
   alive: boolean;
-}
-
-/** 晶蟹太刀像素寒冰地刺特效 */
-export interface IceSpikeFx {
-  x: number;
-  y: number;
-  height: number;
-  life: number;
-  maxLife: number;
 }
 
 /** 子弹 / 剑气 / 苦无 / 冰枪（对象池复用） */
@@ -421,12 +355,11 @@ export interface ShockwaveRing {
 
 /** 顶层 HUD 实时快照 */
 export interface HudSnapshot {
-  heroId: HeroId;
-  heroName: string;
   hp: number;
   maxHp: number;
   level: number;
   wave: number;
+  waveProgress: number;
   bossActive: boolean;
   xp: number;
   xpToNext: number;
@@ -440,9 +373,12 @@ export interface HudSnapshot {
   jamRemaining: number;
   /** Boss 致盲剩余时长（秒） */
   blindRemaining: number;
+  /** 是否检测到系统中文输入法正在组合输入 */
+  imeWarning: boolean;
   empUnlocked: boolean;
   empCooldownRatio: number;
-  /** 击杀 Boss 奖励的主动清屏技能次数（按空格触发） */
+  empCooldownSec: number;
+  /** 击杀 Boss 奖励的主动清屏技能次数（按空格 / Enter 触发） */
   screenClearCharges: number;
   slowMoActive: boolean;
   weakestKey: Letter;
@@ -450,10 +386,8 @@ export interface HudSnapshot {
   flow: number;
   /** 当前阶段的心流槽上限 */
   flowTarget: number;
-  /** 武器自动进化阶段 */
+  /** 心流自动进化阶段 */
   weaponStage: WeaponStage;
-  weapons: WeaponDefinition[];
-  activeWeaponIndex: number;
   paused: boolean;
   gameOver: boolean;
 }
@@ -471,11 +405,15 @@ export interface RunKeyDiagnosis {
 /** 战后盲打诊断报告 */
 export interface GameOverReport {
   victory: boolean;
+  wave: number;
+  bossKills: number;
+  bestWave: number;
+  bestKills: number;
+  isNewRecord: boolean;
   survivedSec: number;
   kills: number;
   eliteKills: number;
   level: number;
-  weaponStage: WeaponStage;
   wpm: number;
   accuracy: number;
   maxCombo: number;

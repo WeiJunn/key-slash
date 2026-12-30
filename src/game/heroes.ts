@@ -1,19 +1,11 @@
 import { SpriteSheetConfig } from './SpriteAnimator';
-import { AttackStyle, EnemyKind, HeroId } from './types';
+import { EnemyKind } from './types';
 
-/** 可选出战主角配置 */
+/** 出战主角视觉与生命配置（单一纯打字街机主角） */
 export interface HeroDefinition {
-  id: HeroId;
-  name: string;
-  title: string;
-  icon: string;
   maxHp: number;
   swordColor: string;
-  attackStyle: AttackStyle;
-  attackLabel: string;
-  passiveName: string;
-  passiveDesc: string;
-  /** 默认精灵图朝向是否朝左（Kenji 默认朝左，Samurai/Knight 默认朝右） */
+  /** 默认精灵图朝向是否朝左（Mark 默认朝右） */
   defaultFacingLeft: boolean;
   drawWidth: number;
   drawHeight: number;
@@ -27,82 +19,22 @@ export interface HeroDefinition {
   };
 }
 
-/** 3 位可选主角（均使用已核实 CC0 像素序列帧） */
-export const HERO_ROSTER: readonly HeroDefinition[] = [
-  {
-    id: 'samurai',
-    name: '浪人武士 · 马克',
-    title: '均衡居合',
-    icon: '⚔️',
-    maxHp: 5,
-    swordColor: '#38bdf8',
-    attackStyle: 'blade_wave',
-    attackLabel: '浪人太刀 · 可进化天丛云',
-    passiveName: '居合大师',
-    passiveDesc: '初始装备浪人太刀（配居合剑波进化超武）；全武器击退额外 +25%，均衡稳健。',
-    defaultFacingLeft: false,
-    drawWidth: 152,
-    drawHeight: 152,
-    offsetY: -4,
-    sheets: {
-      idle: { src: '/sprites/hero_idle.png', frameWidth: 200, frameHeight: 200, frameCount: 8, fps: 10, loop: true },
-      attack1: { src: '/sprites/hero_attack.png', frameWidth: 200, frameHeight: 200, frameCount: 6, fps: 24, loop: false },
-      attack2: { src: '/sprites/hero_attack2.png', frameWidth: 200, frameHeight: 200, frameCount: 6, fps: 24, loop: false },
-      hit: { src: '/sprites/hero_hit.png', frameWidth: 200, frameHeight: 200, frameCount: 4, fps: 16, loop: false },
-      death: { src: '/sprites/hero_death.png', frameWidth: 200, frameHeight: 200, frameCount: 6, fps: 10, loop: false },
-    },
+/** 默认出战主角（CC0 像素序列帧 Martial Hero） */
+export const DEFAULT_HERO: HeroDefinition = {
+  maxHp: 5,
+  swordColor: '#38bdf8',
+  defaultFacingLeft: false,
+  drawWidth: 152,
+  drawHeight: 152,
+  offsetY: -4,
+  sheets: {
+    idle: { src: '/sprites/hero_idle.png', frameWidth: 200, frameHeight: 200, frameCount: 8, fps: 10, loop: true },
+    attack1: { src: '/sprites/hero_attack.png', frameWidth: 200, frameHeight: 200, frameCount: 6, fps: 24, loop: false },
+    attack2: { src: '/sprites/hero_attack2.png', frameWidth: 200, frameHeight: 200, frameCount: 6, fps: 24, loop: false },
+    hit: { src: '/sprites/hero_hit.png', frameWidth: 200, frameHeight: 200, frameCount: 4, fps: 16, loop: false },
+    death: { src: '/sprites/hero_death.png', frameWidth: 200, frameHeight: 200, frameCount: 6, fps: 10, loop: false },
   },
-  {
-    id: 'assassin',
-    name: '暗影刺客 · 健司',
-    title: '极速飙词',
-    icon: '⚡',
-    maxHp: 4,
-    swordColor: '#fb7185',
-    attackStyle: 'blade_wave',
-    attackLabel: '暗影瞬斩',
-    passiveName: '疾风连斩',
-    passiveDesc: '初始装备猩红苦无（配疾风连发进化超武）；打字卡壳惩罚天生 -30%。',
-    defaultFacingLeft: true,
-    drawWidth: 152,
-    drawHeight: 152,
-    offsetY: -4,
-    sheets: {
-      idle: { src: '/sprites/kenji_idle.png', frameWidth: 200, frameHeight: 200, frameCount: 4, fps: 9, loop: true },
-      attack1: { src: '/sprites/kenji_attack.png', frameWidth: 200, frameHeight: 200, frameCount: 4, fps: 22, loop: false },
-      attack2: { src: '/sprites/kenji_attack2.png', frameWidth: 200, frameHeight: 200, frameCount: 4, fps: 22, loop: false },
-      hit: { src: '/sprites/elite_hit.png', frameWidth: 200, frameHeight: 200, frameCount: 3, fps: 16, loop: false },
-      death: { src: '/sprites/elite_death.png', frameWidth: 200, frameHeight: 200, frameCount: 7, fps: 11, loop: false },
-    },
-  },
-  {
-    id: 'knight',
-    name: '圣盾骑士',
-    title: '冰霜重甲',
-    icon: '🛡️',
-    maxHp: 6,
-    swordColor: '#7dd3fc',
-    attackStyle: 'crystal_katana',
-    attackLabel: '寒冰圣裁',
-    passiveName: '霜盾反震',
-    passiveDesc: '初始装备寒冰圣枪（配寒冰新星进化超武）；受伤自动释放全场霜盾反震冻结敌人！',
-    defaultFacingLeft: false,
-    drawWidth: 112,
-    drawHeight: 62,
-    offsetY: -2,
-    sheets: {
-      idle: { src: '/sprites/knight_sheet.png', frameWidth: 100, frameHeight: 55, frameCount: 8, row: 0, startCol: 0, fps: 10, loop: true },
-      attack1: { src: '/sprites/knight_sheet.png', frameWidth: 100, frameHeight: 55, frameCount: 6, row: 2, startCol: 4, fps: 24, loop: false },
-      attack2: { src: '/sprites/knight_sheet.png', frameWidth: 100, frameHeight: 55, frameCount: 6, row: 3, startCol: 0, fps: 24, loop: false },
-      hit: { src: '/sprites/knight_sheet.png', frameWidth: 100, frameHeight: 55, frameCount: 3, row: 4, startCol: 6, fps: 14, loop: false },
-      death: { src: '/sprites/knight_sheet.png', frameWidth: 100, frameHeight: 55, frameCount: 8, row: 5, startCol: 0, fps: 11, loop: false },
-    },
-  },
-];
-
-export function getHeroById(id: HeroId): HeroDefinition {
-  return HERO_ROSTER.find((h) => h.id === id) ?? HERO_ROSTER[0];
-}
+};
 
 /** 10 种差异化普通怪生态模板 */
 export interface EnemyArchetype {

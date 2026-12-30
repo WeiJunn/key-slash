@@ -2,6 +2,7 @@ import React from 'react';
 import { KeyStat, LETTER_UNLOCK_ORDER, Letter } from '../engine/types';
 
 interface LetterProgressBarProps {
+  children: React.ReactNode;
   stats: KeyStat[];
   unlockedCount: number;
   weakestKey: Letter;
@@ -18,6 +19,7 @@ function getTierClass(unlocked: boolean, stat: KeyStat): string {
 }
 
 export const LetterProgressBar: React.FC<LetterProgressBarProps> = ({
+  children,
   stats,
   unlockedCount,
   weakestKey,
@@ -27,42 +29,37 @@ export const LetterProgressBar: React.FC<LetterProgressBarProps> = ({
   return (
     <section className="letter-bar-wrapper" aria-label="26 字母熟练度进度">
       <div className="letter-bar-header">
-        <div className="letter-bar-title">
-          <span className="badge-dot" />
-          <span>高频字母渐进路线</span>
-          <span className="letter-count">
-            已解锁 {unlockedCount} / {LETTER_UNLOCK_ORDER.length}
+        <div className="letter-meta">
+          <span className="letter-count" title="已解锁字母熟练度均达到 95% 后自动解锁下一键">
+            字母进度 {unlockedCount}/{LETTER_UNLOCK_ORDER.length}
+          </span>
+          <span className="letter-hint">
+            {focusKey
+              ? `特训 ${focusKey.toUpperCase()} 中`
+              : '点击已解锁字母可特训'}
           </span>
         </div>
-        <div className="letter-bar-legend">
-          <span className="legend-item">
-            <i className="swatch tier-locked" />未解锁
-          </span>
-          <span className="legend-item">
-            <i className="swatch tier-weak" />薄弱
-          </span>
-          <span className="legend-item">
-            <i className="swatch tier-mid" />成长中
-          </span>
-          <span className="legend-item">
-            <i className="swatch tier-mastered" />达标 (≥95%)
-          </span>
+        <div className="letter-actions">
           {focusKey && (
             <button
               type="button"
               className="clear-focus-btn"
-              onClick={() => onSelectFocusKey(null)}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSelectFocusKey(null);
+              }}
             >
-              退出 [{focusKey.toUpperCase()}] 特训
+              退出特训 · Esc
             </button>
           )}
+          {children}
         </div>
       </div>
 
       <div className="letter-tiles">
         {stats.map((stat, index) => {
           const unlocked = index < unlockedCount;
-          const isWeakest = unlocked && stat.letter === weakestKey;
+          const isWeakest = unlocked && !focusKey && stat.letter === weakestKey;
           const isFocused = unlocked && stat.letter === focusKey;
           const tier = getTierClass(unlocked, stat);
           const pct = Math.round(stat.proficiency * 100);
@@ -72,7 +69,10 @@ export const LetterProgressBar: React.FC<LetterProgressBarProps> = ({
               key={stat.letter}
               type="button"
               disabled={!unlocked}
-              onClick={() => {
+              aria-pressed={isFocused}
+              aria-label={unlocked ? `特训 ${stat.letter.toUpperCase()}，熟练度 ${pct}%` : `${stat.letter.toUpperCase()} 未解锁`}
+              onClick={(e) => {
+                e.currentTarget.blur();
                 if (!unlocked) return;
                 onSelectFocusKey(isFocused ? null : stat.letter);
               }}
@@ -94,16 +94,6 @@ export const LetterProgressBar: React.FC<LetterProgressBarProps> = ({
                   style={{ width: unlocked ? `${pct}%` : '0%' }}
                 />
               </span>
-              {isWeakest && !focusKey && (
-                <span className="tile-tag" aria-label="薄弱键">
-                  弱
-                </span>
-              )}
-              {isFocused && (
-                <span className="tile-tag focus" aria-label="特训中">
-                  训
-                </span>
-              )}
             </button>
           );
         })}

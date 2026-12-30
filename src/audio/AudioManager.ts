@@ -310,26 +310,6 @@ export class AudioManager {
     });
   }
 
-  /** 肉鸽实战 - Shift 切换主副武器机械咔哒音 */
-  public playWeaponSwap(): void {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    [680, 1020].forEach((f, idx) => {
-      const t = now + idx * 0.032;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(f, t);
-      gain.gain.setValueAtTime(0.06, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t);
-      osc.stop(t + 0.05);
-    });
-  }
-
   /** 高频触发音效的节流时间戳（防止多把武器/金币同时触发导致爆音） */
   private lastOrbitSoundMs = 0;
   private lastCoinSoundMs = 0;

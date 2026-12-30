@@ -261,6 +261,46 @@ test('Spacebar routing consumes spaces before EMP but still allows EMP otherwise
     }),
     'emp'
   );
+  assert.equal(
+    resolveSpacebarAction({
+      jamActive: false,
+      lockedExpectsSpace: false,
+      hasLock: false,
+      visibleEnemyExpectsSpace: false,
+      spaceGuardActive: true,
+    }),
+    'ignore'
+  );
+  assert.equal(
+    resolveSpacebarAction({
+      jamActive: false,
+      lockedExpectsSpace: true,
+      hasLock: true,
+      visibleEnemyExpectsSpace: false,
+      spaceGuardActive: true,
+    }),
+    'space'
+  );
+  assert.equal(
+    resolveSpacebarAction({
+      jamActive: false,
+      lockedExpectsSpace: false,
+      hasLock: false,
+      visibleEnemyExpectsSpace: true,
+      spaceGuardActive: true,
+    }),
+    'space'
+  );
+  assert.equal(
+    resolveSpacebarAction({
+      jamActive: true,
+      lockedExpectsSpace: true,
+      hasLock: true,
+      visibleEnemyExpectsSpace: false,
+      spaceGuardActive: true,
+    }),
+    'jam'
+  );
 });
 
 test('endless wave config scales quota, boss phases, cooldowns and missiles', () => {
@@ -451,10 +491,16 @@ test('boss patrol bounds scale with viewport and stay valid on compact screens',
     maxY: 504,
   });
   assert.deepEqual(getBossPatrolBounds(1920, 900), {
-    minX: 154,
-    maxX: 1766,
+    minX: 500,
+    maxX: 1420,
     minY: 144,
-    maxY: 783,
+    maxY: 770,
+  });
+  assert.deepEqual(getBossPatrolBounds(1920, 1200), {
+    minX: 500,
+    maxX: 1420,
+    minY: 280,
+    maxY: 920,
   });
 
   const compact = getBossPatrolBounds(320, 240);

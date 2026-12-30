@@ -154,6 +154,12 @@ export const BOSS_PILLAR_CD_BOOST = 1.35;
 export const BOSS_PILLAR_BREAK_CD_DELAY = 1.5;
 /** 破招（破印 / 破坍缩核）眩晕 Boss 时长（秒） */
 export const BOSS_COUNTER_STUN_SEC = 1.8;
+/** 消费词间空格或 Boss 换段/击破后，阻止误触清屏/EMP 的保护窗口（秒） */
+export const BOSS_SPACE_SKILL_GUARD_SEC = 0.45;
+/** 宽屏下 Boss 巡航距离画布中心的水平最大半宽（px） */
+export const BOSS_PATROL_MAX_HALF_WIDTH = 460;
+/** 高屏下 Boss 巡航距离画布中心的垂直最大半高（px） */
+export const BOSS_PATROL_MAX_HALF_HEIGHT = 320;
 
 /** Boss 技能完整冷却（秒） */
 export const BOSS_SKILL_COOLDOWN_MAX = 10.5;
@@ -234,7 +240,7 @@ export interface WaveConfig {
   blindDuration: number;
 }
 
-export type SpacebarAction = 'jam' | 'space' | 'emp';
+export type SpacebarAction = 'jam' | 'space' | 'emp' | 'ignore';
 
 export interface SpacebarRouteInput {
   /** 当前是否处于卡壳惩罚 */
@@ -245,6 +251,8 @@ export interface SpacebarRouteInput {
   hasLock: boolean;
   /** 未锁定时，场上是否有可见存活敌人正等待空格 */
   visibleEnemyExpectsSpace: boolean;
+  /** 刚敲完空格 / Boss 换段后的防误触保护窗口是否生效 */
+  spaceGuardActive?: boolean;
 }
 
 export interface BossSkillTickResult {
@@ -305,12 +313,20 @@ export function getBossPatrolBounds(
   height: number
 ): { minX: number; maxX: number; minY: number; maxY: number } {
   const padX = Math.max(96, Math.round(width * 0.08));
-  const minX = Math.min(padX, Math.floor(width / 2));
-  const maxX = Math.max(minX, width - padX);
+  const rawMinX = Math.min(padX, Math.floor(width / 2));
+  const rawMaxX = Math.max(rawMinX, width - padX);
+  const centerX = Math.floor(width / 2);
+  const minX = Math.min(rawMaxX, Math.max(rawMinX, centerX - BOSS_PATROL_MAX_HALF_WIDTH));
+  const maxX = Math.max(minX, Math.min(rawMaxX, centerX + BOSS_PATROL_MAX_HALF_WIDTH));
+
   const padTop = Math.max(142, Math.round(height * 0.16));
   const padBottom = Math.max(96, Math.round(height * 0.13));
-  const minY = Math.min(padTop, Math.floor(height / 2));
-  const maxY = Math.max(minY, height - padBottom);
+  const rawMinY = Math.min(padTop, Math.floor(height / 2));
+  const rawMaxY = Math.max(rawMinY, height - padBottom);
+  const centerY = Math.floor(height / 2);
+  const minY = Math.min(rawMaxY, Math.max(rawMinY, centerY - BOSS_PATROL_MAX_HALF_HEIGHT));
+  const maxY = Math.max(minY, Math.min(rawMaxY, centerY + BOSS_PATROL_MAX_HALF_HEIGHT));
+
   return { minX, maxX, minY, maxY };
 }
 
@@ -612,5 +628,5 @@ export function resolveSpacebarAction(input: SpacebarRouteInput): SpacebarAction
   if (!input.hasLock && input.visibleEnemyExpectsSpace) {
     return input.jamActive ? 'jam' : 'space';
   }
-  return 'emp';
+  return input.spaceGuardActive ? 'ignore' : 'emp';
 }

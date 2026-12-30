@@ -7,7 +7,64 @@ import {
 } from './types';
 
 const STORAGE_KEY = 'keyslash_keybr_profile_v1';
+const ARCADE_RECORD_KEY = 'keyslash_arcade_record_v1';
 const CURRENT_VERSION = 1;
+
+export interface ArcadeRecord {
+  bestWave: number;
+  bestKills: number;
+  bestBossKills: number;
+}
+
+/** 读取街机无尽模式历史最高纪录 */
+export function loadArcadeRecord(): ArcadeRecord {
+  try {
+    if (typeof window === 'undefined') {
+      return { bestWave: 0, bestKills: 0, bestBossKills: 0 };
+    }
+    const raw = window.localStorage.getItem(ARCADE_RECORD_KEY);
+    if (!raw) {
+      return { bestWave: 0, bestKills: 0, bestBossKills: 0 };
+    }
+    const parsed = JSON.parse(raw) as Partial<ArcadeRecord>;
+    return {
+      bestWave: Math.max(0, Number(parsed?.bestWave) || 0),
+      bestKills: Math.max(0, Number(parsed?.bestKills) || 0),
+      bestBossKills: Math.max(0, Number(parsed?.bestBossKills) || 0),
+    };
+  } catch {
+    return { bestWave: 0, bestKills: 0, bestBossKills: 0 };
+  }
+}
+
+/** 更新并持久化街机历史最高纪录 */
+export function updateArcadeRecord(
+  wave: number,
+  kills: number,
+  bossKills: number
+): { record: ArcadeRecord; isNewRecord: boolean } {
+  const prev = loadArcadeRecord();
+  const safeWave = Math.max(0, Math.floor(wave) || 0);
+  const safeKills = Math.max(0, Math.floor(kills) || 0);
+  const safeBossKills = Math.max(0, Math.floor(bossKills) || 0);
+  const isNewRecord =
+    safeKills > 0 &&
+    (safeWave > prev.bestWave ||
+      (safeWave === prev.bestWave && safeKills > prev.bestKills));
+  const record: ArcadeRecord = {
+    bestWave: Math.max(prev.bestWave, safeWave),
+    bestKills: Math.max(prev.bestKills, safeKills),
+    bestBossKills: Math.max(prev.bestBossKills, safeBossKills),
+  };
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(ARCADE_RECORD_KEY, JSON.stringify(record));
+    }
+  } catch {
+    // 忽略隐私模式或配额超限错误
+  }
+  return { record, isNewRecord };
+}
 
 /** 创建单个字母的初始统计 */
 export function createInitialKeyStat(letter: Letter, targetWpm: number): KeyStat {

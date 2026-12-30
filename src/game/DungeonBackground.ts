@@ -4,6 +4,10 @@
  * - 动态层：极简中央能量环随连击渐亮缓慢旋转；击杀荡开细微霓虹波纹；卡壳闪过极淡猩红脉冲。
  */
 
+import type { WeaponStage } from './types';
+
+const FLOW_COLORS = ['#38bdf8', '#2dd4bf', '#c084fc', '#facc15'] as const;
+
 interface ArenaPulseRing {
   radius: number;
   maxRadius: number;
@@ -20,6 +24,7 @@ export class DungeonBackground {
   private time = 0;
   private ringAngle = 0;
   private jamFlash = 0;
+  private evolutionPulse = 0;
   private readonly pulses: ArenaPulseRing[] = [];
 
   /** 重建静态黑曜石微光网格离屏缓存 */
@@ -61,7 +66,7 @@ export class DungeonBackground {
     const offsetX = Math.floor((width % step) / 2);
     const offsetY = Math.floor((height % step) / 2);
 
-    c.strokeStyle = 'rgba(56, 189, 248, 0.055)';
+    c.strokeStyle = 'rgba(56, 189, 248, 0.026)';
     c.lineWidth = 1;
     c.beginPath();
     for (let x = offsetX; x <= width; x += step) {
@@ -78,7 +83,7 @@ export class DungeonBackground {
     for (let y = offsetY; y <= height; y += step) {
       for (let x = offsetX; x <= width; x += step) {
         const d = Math.hypot(x - cx, y - cy) / maxR;
-        const alpha = Math.max(0.03, (1 - d) * 0.16);
+        const alpha = Math.max(0.015, (1 - d) * 0.09);
         c.fillStyle = `rgba(125, 211, 252, ${alpha.toFixed(3)})`;
         c.fillRect(x - 1, y - 1, 2, 2);
       }
@@ -99,6 +104,10 @@ export class DungeonBackground {
     }
   }
 
+  public triggerEvolutionPulse(): void {
+    this.evolutionPulse = 1;
+  }
+
   /** 武器卡壳时触发极淡猩红脉冲 */
   public triggerJamPulse(): void {
     this.jamFlash = 1;
@@ -107,6 +116,7 @@ export class DungeonBackground {
   /** 每帧推进动态呼吸与波纹 */
   public update(dt: number, combo: number): void {
     this.time += dt;
+    this.evolutionPulse = Math.max(0, this.evolutionPulse - dt * 1.8);
     const spinSpeed = 0.18 + Math.min(combo, 40) * 0.012;
     this.ringAngle += dt * spinSpeed;
 
@@ -129,6 +139,7 @@ export class DungeonBackground {
   /** 清空动态脉冲（重开一局时调用） */
   public reset(): void {
     this.pulses.length = 0;
+    this.evolutionPulse = 0;
     this.jamFlash = 0;
   }
 
@@ -137,7 +148,9 @@ export class DungeonBackground {
     ctx: CanvasRenderingContext2D,
     width: number,
     height: number,
-    combo: number
+    combo: number,
+    stage: WeaponStage,
+    flowRatio: number
   ): void {
     if (
       !this.cacheCanvas ||
@@ -169,18 +182,34 @@ export class DungeonBackground {
       ctx.stroke();
     }
 
-    // 2. 极简中央双层能量环（平时极静谧，高连击时渐亮）
-    const ringColor =
-      this.jamFlash > 0.05
-        ? `rgba(244, 63, 94, ${(0.22 + this.jamFlash * 0.32).toFixed(3)})`
-        : `rgba(56, 189, 248, ${(0.14 + comboRatio * 0.28 + breathe * 0.05).toFixed(3)})`;
-
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = ringColor;
-    ctx.lineWidth = 1.5;
+    // 内环顺时针显示心流，进化时用新阶段的颜色向外扩散。
+    const color = FLOW_COLORS[stage];
+    ctx.save();
+    ctx.strokeStyle = this.jamFlash > 0.05 ? '#fb7185' : color;
+    ctx.globalAlpha = 0.2 + breathe * 0.05 + this.jamFlash * 0.35;
+    ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(cx, cy, 56, 0, Math.PI * 2);
     ctx.stroke();
+
+    const progress = stage === 3 ? 1 : Math.min(1, flowRatio);
+    if (progress > 0) {
+      ctx.globalAlpha = 0.95;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 56, -Math.PI / 2, Math.PI * (2 * progress - 0.5));
+      ctx.stroke();
+    }
+    if (this.evolutionPulse > 0) {
+      ctx.globalAlpha = this.evolutionPulse;
+      ctx.lineWidth = 4 * this.evolutionPulse;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 56 + 32 * (1 - this.evolutionPulse), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
 
     // 外层缓慢旋转的极简虚线刻度环
     ctx.save();
